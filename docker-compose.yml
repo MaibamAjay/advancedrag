@@ -47,6 +47,8 @@ services:
       MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
       MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
       MICROSOFT_TENANT: ${MICROSOFT_TENANT:-common}
+      # Trust X-Forwarded-For from the proxy (the backend has no public port outside dev).
+      FORWARDED_ALLOW_IPS: "*"
     volumes: *app-volumes
     depends_on: *app-deps
     healthcheck:

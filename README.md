@@ -5,7 +5,7 @@ Postgres, OpenSearch (hybrid dense + sparse search) and Redis, behind one Nginx 
 The full spec is in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md); decisions taken while
 building are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
-> Status: milestone 1 (skeleton and infrastructure). A complete README arrives in milestone 5.
+> Status: milestone 2 (database and auth). A complete README arrives in milestone 5.
 
 ## Quick start (dev)
 
@@ -21,12 +21,19 @@ docker compose up --build
 - Health: http://localhost:8080/api/health
 - API docs (dev only): http://localhost:8080/api/docs
 
+First run, create the tables: `docker compose run --rm backend alembic upgrade head` (`make migrate`).
+
+SSO (optional): set `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` and/or `MICROSOFT_CLIENT_ID`/`MICROSOFT_CLIENT_SECRET`
+in `.env`, and register these redirect URIs with the provider:
+`http://localhost:8080/api/auth/oauth/google/callback`, `http://localhost:8080/api/auth/oauth/microsoft/callback`.
+Providers without credentials are hidden on the login page.
+
 ## Compose files
 
 | File | Loaded | Purpose |
 | --- | --- | --- |
 | `docker-compose.yml` | always | Services, volumes, health checks shared by every environment |
-| `docker-compose.override.yml` | automatically in dev | Hot reload (bind mounts, polling), dev ports for backend, db, OpenSearch |
+| `docker-compose.override.yml` | automatically in dev | Hot reload (bind mounts, polling); localhost ports for backend (8000), db (5433), OpenSearch (9200), Redis (6379) |
 | `docker-compose.prod.yml` | with `-f` | GHCR images, restart policies, resource limits, only port 80 published |
 
 ## Daily commands

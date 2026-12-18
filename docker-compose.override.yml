@@ -12,7 +12,9 @@ services:
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     environment:
       WATCHFILES_FORCE_POLLING: "true"
-    volumes: ["./services/backend/app:/app/app"]   # added to the base volumes
+    volumes:                                       # added to the base volumes
+      - ./services/backend/app:/app/app
+      - ./services/backend/migrations:/app/migrations
     ports: ["8000:8000"]
 
   worker:
@@ -22,7 +24,10 @@ services:
     volumes: ["./services/backend/app:/app/app"]
 
   db:
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5433:5432"]   # 5433: a native Postgres often owns 5432 on dev machines
 
   opensearch:
     ports: ["127.0.0.1:9200:9200"]   # inspect the index from your laptop only
+
+  redis:
+    ports: ["127.0.0.1:6379:6379"]   # backend tests run against it from the host

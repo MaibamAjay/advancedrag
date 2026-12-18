@@ -13,13 +13,18 @@ from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class CommonSettings(BaseSettings):
-    """Settings shared by the API and the worker."""
+class DatabaseSettings(BaseSettings):
+    """Only the database URL: used by Alembic migrations."""
 
     model_config = SettingsConfigDict(extra="ignore", frozen=True)
 
-    # Infrastructure
     database_url: str
+
+
+class CommonSettings(DatabaseSettings):
+    """Settings shared by the API and the worker."""
+
+    # Infrastructure
     redis_url: str
     opensearch_url: str = "http://opensearch:9200"
     opensearch_index: str = "chunks"
@@ -57,6 +62,19 @@ class ApiSettings(CommonSettings):
     microsoft_client_secret: SecretStr = SecretStr("")
     microsoft_tenant: str = "common"
 
+    # Sessions and login protection
+    session_ttl_hours: int = 24
+    login_rate_limit_per_minute: int = 5
+
+    def sso_enabled(self, provider: str) -> bool:
+        if provider == "google":
+            return bool(self.google_client_id and self.google_client_secret.get_secret_value())
+        if provider == "microsoft":
+            return bool(
+                self.microsoft_client_id and self.microsoft_client_secret.get_secret_value()
+            )
+        return False
+
     @model_validator(mode="after")
     def _llm_key_required_for_openai(self) -> "ApiSettings":
         if self.llm_provider == "openai" and not (
@@ -90,6 +108,13 @@ def get_api_settings() -> ApiSettings:
         return ApiSettings()  # type: ignore[call-arg]  # values come from the environment
     except ValidationError as exc:
         raise ConfigError(_format_error(exc, "backend API")) from None
+
+
+def get_database_settings() -> DatabaseSettings:
+    try:
+        return DatabaseSettings()  # type: ignore[call-arg]
+    except ValidationError as exc:
+        raise ConfigError(_format_error(exc, "migrations")) from None
 
 
 @lru_cache

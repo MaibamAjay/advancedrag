@@ -16,8 +16,8 @@ Build one milestone at a time. After each one, run its checks, commit, list what
 | # | Milestone | Status |
 | --- | --- | --- |
 | 1 | Skeleton and infrastructure | Done (commit `2166d5d`) |
-| 2 | Database and auth (Alembic 001, password + Google/Microsoft SSO, middleware, login pages) | Next |
-| 3 | Ingestion (upload, storage, Celery task, Docling, chunking, dense + sparse encoders, OpenSearch index/alias/RRF pipeline) | To do |
+| 2 | Database and auth (Alembic 001, password + Google/Microsoft SSO, middleware, login pages) | Done |
+| 3 | Ingestion (upload, storage, Celery task, Docling, chunking, dense + sparse encoders, OpenSearch index/alias/RRF pipeline) | Next |
 | 4 | Retrieval and chat (hybrid query, rerank hook, no-answer guard, generation with citations, SSE) | To do |
 | 5 | Tests, CI workflows, `eval/`, full README | To do |
 
@@ -39,9 +39,12 @@ The backend and worker are one uv project and one Dockerfile. They share the `up
 
 ## Layout (backend `services/backend/app/`)
 
-- `main.py`: app factory (`create_app`), lifespan builds clients and health probes, routers under `/api`
+- `main.py`: app factory (`create_app(settings, oauth_transport=)`), lifespan builds clients, session factory and health probes; middleware; routers under `/api`
 - `config.py`: the **only** place that reads env vars. `CommonSettings` → `ApiSettings` (backend) / `WorkerSettings` (worker). Use `get_api_settings()` / `get_worker_settings()`. A missing value raises `ConfigError` naming the env var.
-- `api/`: routers (`health.py` so far)
+- `api/`: routers (`health.py`, `auth.py`) and `errors.py` (the one error body)
+- `middleware.py`: request id (reuse or generate `X-Request-ID`), JSON access log, last-resort 500 handler. `logs.py`: JSON formatter + `request_id_var`
+- `auth/`: `passwords.py` (argon2), `tokens.py` (session JWT cookie), `deps.py` (`CurrentUser`, `OptionalUser`, `SettingsDep`), `rate_limit.py`, `oauth.py` (Authlib OIDC, claim rules), `linking.py` (SSO user resolution), `schemas.py`
+- `db/`: `models.py` (User, UserIdentity, Document), `engine.py`, `session.py` (`SessionDep`). Migrations: `migrations/versions/` (`001_initial.py`), config `alembic.ini`
 - `db/`, `auth/`, `rag/`, `clients/`, `search/`, `storage/`, `worker/`: see the spec's monorepo structure
 - `worker/celery_app.py`: Celery instance `celery_app`. Tasks go in `worker/tasks.py`.
 
@@ -55,11 +58,13 @@ docker compose up -d --build              # dev (base + override, auto-loaded)
 docker compose ps
 docker compose logs -f backend
 docker compose -f docker-compose.yml -f docker-compose.prod.yml config   # check the prod file
+docker compose run --rm backend alembic upgrade head                      # make migrate
 
 # Backend (run inside services/backend)
 uv sync --locked                          # add --extra ingest for Docling locally
 uv run ruff check . && uv run ruff format --check .
-uv run pytest                             # -m "not slow" to skip model/Docling tests
+uv run pytest                             # needs the stack up (db + redis); -m "not slow" skips model tests
+uv run alembic revision -m "..."          # new migration (DATABASE_URL must be set); `alembic check` for drift
 
 # Frontend (run inside services/frontend)
 npm ci
@@ -73,6 +78,8 @@ Dev URLs:
 - API docs (dev only): http://localhost:8080/api/docs
 - Backend direct: http://localhost:8000
 - OpenSearch (localhost only): http://localhost:9200
+- Postgres (localhost only): `127.0.0.1:5433` (user `rag`, db `rag`; password in `.env`)
+- Redis (localhost only): `127.0.0.1:6379`
 
 ## Rules
 
@@ -125,4 +132,9 @@ Dev URLs:
 - **Proxy DNS:** Nginx resolves upstreams per request (`resolver 127.0.0.11` + variables in `proxy_pass`). It sends `Host: $host` to the frontend, because Vite rejects unknown hosts.
 - **Celery app name:** the instance is named `celery_app`. `celery -A app.worker.celery_app` finds it by scanning the module.
 - **Background build status:** a background `docker compose up` wrapped with `; echo` always reports exit 0. Check the log or the real exit code.
+- **SSO linking:** accounts are never linked by email (owner's decision, see DECISIONS.md). An email match → `/login?error=account_exists`; linking happens only when a signed-in user starts the SSO flow.
+- **Authlib uses `httpx2`**, not `httpx`: catch `httpx2.HTTPError` and use `httpx2.MockTransport` for anything going through Authlib.
+- **Native Postgres on 5432:** this machine runs a Windows PostgreSQL 18 service on 5432, so the dev db is published on `127.0.0.1:5433`. Do not stop the user's service.
+- **Tests on Windows:** `tests/conftest.py` sets the selector event loop (psycopg async can't use Proactor) and uses `127.0.0.1`, not `localhost` (IPv6 `::1` first costs ~2 s per connection). Tests create and drop `rag_test` (refuses any db not ending in `_test`).
+- **Python 3.12 status phrases:** 422 is `unprocessable_entity` in error `code`s.
 - **`.env`:** the local file exists with generated `POSTGRES_PASSWORD` and `JWT_SECRET`. `OPENAI_API_KEY` is a placeholder until the user fills it in, which is needed by milestone 4.

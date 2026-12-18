@@ -4,7 +4,74 @@ body {
   max-width: 48rem;
   padding: 2rem 1rem;
   line-height: 1.5;
+  color: #1a1a1a;
+}
+main.narrow {
+  max-width: 24rem;
+  margin: 0 auto;
+}
+.bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid #ddd;
+  padding-bottom: 0.5rem;
+}
+form {
+  display: grid;
+  gap: 0.75rem;
+}
+label {
+  display: grid;
+  gap: 0.25rem;
+}
+input {
+  font: inherit;
+  padding: 0.5rem;
+  border: 1px solid #bbb;
+  border-radius: 4px;
+}
+button,
+.button {
+  font: inherit;
+  padding: 0.5rem 1rem;
+  border-radius: 4px;
+  border: 1px solid #1f4fd1;
+  background: #1f4fd1;
+  color: #fff;
+  cursor: pointer;
+  text-decoration: none;
+  text-align: center;
+  display: inline-block;
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.secondary {
+  background: #fff;
+  color: #1f4fd1;
+}
+button.link {
+  background: none;
+  border: none;
+  color: #1f4fd1;
+  padding: 0;
+  text-decoration: underline;
+}
+.sso {
+  display: grid;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+.divider {
+  text-align: center;
+  color: #777;
+  margin: 0;
 }
 .error {
   color: #b00020;
+  background: #fdecee;
+  padding: 0.5rem 0.75rem;
+  border-radius: 4px;
 }

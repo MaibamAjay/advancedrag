@@ -1,37 +1,59 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { api, ApiError, User } from "./api";
+import Home from "./pages/Home";
+import Login from "./pages/Login";
 
-type Health = { status: string; checks: Record<string, string> };
+type AuthState = { status: "loading" } | { status: "signed-out" } | { status: "signed-in"; user: User };
+
+function go(path: string) {
+  if (window.location.pathname !== path) {
+    window.history.replaceState(null, "", path + (path === "/login" ? window.location.search : ""));
+  }
+}
 
 export default function App() {
-  const [health, setHealth] = useState<Health | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [auth, setAuth] = useState<AuthState>({ status: "loading" });
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetch("/api/health", { credentials: "include" })
-      .then((r) => r.json() as Promise<Health>)
-      .then(setHealth)
-      .catch(() => setError("API unreachable"));
+  const signedIn = useCallback((user: User) => {
+    go("/");
+    setAuth({ status: "signed-in", user });
   }, []);
 
-  return (
-    <main>
-      <h1>RAG platform</h1>
-      <p>Placeholder page. Sign-in, documents and chat arrive in later milestones.</p>
-      <h2>API health</h2>
-      {error && <p className="error">{error}</p>}
-      {!health && !error && <p>Checking…</p>}
-      {health && (
-        <ul>
-          <li>
-            status: <strong>{health.status}</strong>
-          </li>
-          {Object.entries(health.checks).map(([name, value]) => (
-            <li key={name}>
-              {name}: {value}
-            </li>
-          ))}
-        </ul>
-      )}
-    </main>
-  );
+  const signedOut = useCallback(() => {
+    go("/login");
+    setAuth({ status: "signed-out" });
+  }, []);
+
+  useEffect(() => {
+    api
+      .me()
+      .then(signedIn)
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 401) {
+          signedOut();
+        } else {
+          setLoadError("The API is unreachable. Is the backend running?");
+        }
+      });
+  }, [signedIn, signedOut]);
+
+  if (loadError) {
+    return (
+      <main>
+        <p className="error">{loadError}</p>
+      </main>
+    );
+  }
+  if (auth.status === "loading") {
+    return (
+      <main>
+        <p>Loading…</p>
+      </main>
+    );
+  }
+  if (auth.status === "signed-out") {
+    return <Login onSignedIn={signedIn} />;
+  }
+  return <Home user={auth.user} onSignedOut={signedOut} />;
 }
