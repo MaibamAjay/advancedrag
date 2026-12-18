@@ -1,0 +1,117 @@
+import "./Privacy.css";
+import { BRAND, BrandMark } from "../brand";
+
+const UPDATED = "18 December 2026";
+
+export default function Privacy() {
+  return (
+    <div className="legal">
+      <header className="legal-bar">
+        <a className="legal-brand" href="/">
+          <BrandMark size={18} />
+          <span>{BRAND}</span>
+        </a>
+        <a className="legal-back" href="/">
+          Back to the app
+        </a>
+      </header>
+
+      <main className="legal-body">
+        <h1>Privacy</h1>
+        <p className="legal-updated">Last updated {UPDATED}</p>
+        <p className="legal-lead">
+          This page explains what {BRAND} stores about you, who can see it, and what leaves this server.
+        </p>
+
+        <section>
+          <h2>What we store</h2>
+          <ul>
+            <li>
+              <strong>Your account:</strong> your email address, your name if you give one, and when the account was
+              created. Your password is never stored, only an Argon2 hash of it.
+            </li>
+            <li>
+              <strong>Google sign-in:</strong> if you sign in with Google, we keep the provider name and your Google
+              account ID so we can recognise you next time. We never see your Google password.
+            </li>
+            <li>
+              <strong>Your documents:</strong> the files you upload, with their name, type, size, a SHA-256 fingerprint
+              (to spot duplicate uploads) and processing status.
+            </li>
+            <li>
+              <strong>Search data:</strong> the text extracted from your documents, split into passages, together with
+              numeric representations (embeddings) used to find relevant passages.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>What we do not store</h2>
+          <ul>
+            <li>Your questions and the answers are not saved. There is no chat history.</li>
+            <li>There are no ads, analytics or third-party trackers.</li>
+            <li>
+              We use only two cookies, both needed to sign in: a session cookie that keeps you signed in for up to 24
+              hours, and a short sign-in cookie that lasts at most 10 minutes during Google sign-in. Scripts on the page
+              cannot read the session cookie.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>Who can see your documents</h2>
+          <p>
+            Only you. Every search and every file request is limited to your own account, and another user who tries
+            to open one of your documents gets "not found". Answers are built only from your own documents.
+          </p>
+        </section>
+
+        <section>
+          <h2>What leaves this server</h2>
+          <ul>
+            <li>
+              <strong>Embeddings</strong> are computed on this server. Your documents are not sent anywhere to be
+              indexed.
+            </li>
+            <li>
+              <strong>Answers</strong> are written by an external language model, currently Google Gemini. When you
+              ask a question, the question and the few passages from your documents that best match it are sent to
+              that service. Whole files are never sent. If no passage is relevant enough, nothing is sent.
+            </li>
+            <li>
+              The language model provider handles that data under its own terms. On free plans, providers may use
+              submitted content to improve their services, so avoid uploading documents you are not allowed to share
+              with them.
+            </li>
+            <li>
+              <strong>Google sign-in</strong> shares your email address and Google account ID with us. Nothing else is
+              requested.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>Server logs</h2>
+          <p>
+            For troubleshooting, the server logs each request's time, path, status, IP address and request ID. Logs do
+            not contain passwords, document text or your questions.
+          </p>
+        </section>
+
+        <section>
+          <h2>Deleting your data</h2>
+          <ul>
+            <li>
+              Deleting a document removes the file, its passages and embeddings, and its record. It no longer appears
+              in any answer.
+            </li>
+            <li>
+              Account deletion is not self-service yet. Ask the operator of this site to delete your account; that
+              also deletes all of your documents.
+            </li>
+          </ul>
+        </section>
+      </main>
+    </div>
+  );
+}

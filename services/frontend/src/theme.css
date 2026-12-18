@@ -1,0 +1,52 @@
+/* Design tokens for the redesigned pages (sign-in, privacy, the signed-in app). */
+body:has(.auth),
+body:has(.legal),
+body:has(.app) {
+  max-width: none;
+  padding: 0;
+}
+
+.auth,
+.legal,
+.app {
+  --primary: #003b1b;
+  --primary-container: #14532d;
+  --on-primary: #ffffff;
+  --secondary: #006c4a;
+  --error: #ba1a1a;
+  --error-container: #ffdad6;
+  --on-error-container: #93000a;
+  --surface: #f8faf4;
+  --surface-lowest: #ffffff;
+  --surface-low: #f2f4ee;
+  --surface-container: #ecefe9;
+  --surface-variant: #dce5da;
+  --on-surface: #191c19;
+  --on-surface-variant: #404941;
+  --outline: #717970;
+  --outline-variant: #c0c9be;
+  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-body: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --ease: 120ms ease-out;
+
+  min-height: 100vh;
+  background: var(--surface);
+  color: var(--on-surface);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 21px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.auth-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--primary);
+  color: var(--on-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}

@@ -5,6 +5,7 @@ pipeline, which fuses two ranked lists with RRF:
   1. `knn` on `dense_embedding` (k = CANDIDATES_PER_QUERY)
   2. `neural_sparse` on `sparse_embedding` with precomputed `query_tokens`
 Both sub-queries carry the owner filter: a user only ever retrieves their own chunks.
+An optional document id narrows that further to one of the user's documents.
 """
 
 from dataclasses import dataclass
@@ -43,22 +44,36 @@ class RetrievedChunk:
     score: float
 
 
-def owner_filter(owner_id: UUID) -> dict[str, Any]:
-    return {"term": {"owner_id": str(owner_id)}}
+def owner_filter(owner_id: UUID, document_id: UUID | None = None) -> dict[str, Any]:
+    """Always the caller's chunks; with `document_id`, only that document's chunks."""
+    owner = {"term": {"owner_id": str(owner_id)}}
+    if document_id is None:
+        return owner
+    return {"bool": {"filter": [owner, {"term": {"document_id": str(document_id)}}]}}
 
 
-def dense_subquery(vector: list[float], owner_id: UUID, k: int) -> dict[str, Any]:
+def dense_subquery(
+    vector: list[float], owner_id: UUID, k: int, document_id: UUID | None = None
+) -> dict[str, Any]:
     return {
-        "knn": {"dense_embedding": {"vector": vector, "k": k, "filter": owner_filter(owner_id)}}
+        "knn": {
+            "dense_embedding": {
+                "vector": vector,
+                "k": k,
+                "filter": owner_filter(owner_id, document_id),
+            }
+        }
     }
 
 
-def sparse_subquery(tokens: TokenWeights, owner_id: UUID) -> dict[str, Any]:
+def sparse_subquery(
+    tokens: TokenWeights, owner_id: UUID, document_id: UUID | None = None
+) -> dict[str, Any]:
     if not tokens:  # e.g. a question of only special characters: match nothing on this side
         must: dict[str, Any] = {"match_none": {}}
     else:
         must = {"neural_sparse": {"sparse_embedding": {"query_tokens": tokens}}}
-    return {"bool": {"must": [must], "filter": [owner_filter(owner_id)]}}
+    return {"bool": {"must": [must], "filter": [owner_filter(owner_id, document_id)]}}
 
 
 def build_hybrid_query(
@@ -68,6 +83,7 @@ def build_hybrid_query(
     *,
     size: int,
     candidates: int,
+    document_id: UUID | None = None,
 ) -> dict[str, Any]:
     return {
         "size": size,
@@ -77,8 +93,8 @@ def build_hybrid_query(
                 # Each sub-query contributes up to `candidates` results to the RRF fusion.
                 "pagination_depth": candidates,
                 "queries": [
-                    dense_subquery(vector, owner_id, candidates),
-                    sparse_subquery(tokens, owner_id),
+                    dense_subquery(vector, owner_id, candidates, document_id),
+                    sparse_subquery(tokens, owner_id, document_id),
                 ],
             }
         },
@@ -113,7 +129,11 @@ async def hybrid_search(
 
 
 async def best_dense_similarity(
-    client: AsyncOpenSearch, index: str, vector: list[float], owner_id: UUID
+    client: AsyncOpenSearch,
+    index: str,
+    vector: list[float],
+    owner_id: UUID,
+    document_id: UUID | None = None,
 ) -> float | None:
     """Cosine similarity of the caller's closest chunk, or None when they have no chunks.
 
@@ -121,7 +141,11 @@ async def best_dense_similarity(
     """
     response = await client.search(
         index=index,
-        body={"size": 1, "_source": False, "query": dense_subquery(vector, owner_id, 1)},
+        body={
+            "size": 1,
+            "_source": False,
+            "query": dense_subquery(vector, owner_id, 1, document_id),
+        },
     )
     hits = response["hits"]["hits"]
     return 2 * float(hits[0]["_score"]) - 1 if hits else None

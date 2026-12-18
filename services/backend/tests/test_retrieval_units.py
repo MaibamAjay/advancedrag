@@ -51,6 +51,22 @@ def test_empty_sparse_tokens_match_nothing_but_keep_the_filter() -> None:
     assert sparse["bool"]["filter"] == [{"term": {"owner_id": str(OWNER)}}]
 
 
+def test_document_scope_keeps_the_owner_filter() -> None:
+    doc = uuid.uuid4()
+    body = build_hybrid_query([0.1], {"refund": 1.0}, OWNER, size=6, candidates=30, document_id=doc)
+    dense, sparse = body["query"]["hybrid"]["queries"]
+    scoped = {
+        "bool": {
+            "filter": [
+                {"term": {"owner_id": str(OWNER)}},
+                {"term": {"document_id": str(doc)}},
+            ]
+        }
+    }
+    assert dense["knn"]["dense_embedding"]["filter"] == scoped
+    assert sparse["bool"]["filter"] == [scoped]
+
+
 def test_map_hits() -> None:
     response = {
         "hits": {

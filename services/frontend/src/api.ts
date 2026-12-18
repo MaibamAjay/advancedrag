@@ -98,12 +98,13 @@ export async function streamChat(
   question: string,
   onToken: (text: string) => void,
   signal?: AbortSignal,
+  documentId?: string | null,
 ): Promise<ChatResponse> {
   const response = await fetch("/api/chat", {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify({ question, stream: true }),
+    body: JSON.stringify({ question, stream: true, ...(documentId ? { document_id: documentId } : {}) }),
     signal,
   });
   if (!response.ok || !response.body) {

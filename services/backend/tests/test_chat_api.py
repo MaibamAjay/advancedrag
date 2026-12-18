@@ -33,10 +33,16 @@ def search(client: TestClient):
     s.close()
 
 
-def index_chunks(search: OpenSearch, owner: uuid.UUID, filename: str, texts: list[str]) -> str:
+def index_chunks(
+    search: OpenSearch,
+    owner: uuid.UUID,
+    filename: str,
+    texts: list[str],
+    document_id: str | None = None,
+) -> str:
     """Index fake-encoded chunks the way the worker does; returns the document id."""
     dense, sparse = FakeDenseEncoder(int(os.environ["DENSE_DIM"])), FakeSparseEncoder()
-    document_id = str(uuid.uuid4())
+    document_id = document_id or str(uuid.uuid4())
     for i, text in enumerate(texts):
         search.index(
             index=INDEX,
@@ -122,6 +128,46 @@ def test_user_b_cannot_retrieve_user_a_chunks(
     b_doc = index_chunks(search, owner_b, "b-notes.pdf", [REFUND])
     body = ask(client, "How many days do customers have to request a refund?").json()
     assert {c["document_id"] for c in body["citations"]} == {b_doc}
+
+
+def upload(client: TestClient, filename: str, text: str) -> str:
+    """Create the caller's document row (the fake job queue never processes it)."""
+    response = client.post(
+        "/api/documents", files={"file": (filename, text.encode(), "text/plain")}
+    )
+    assert response.status_code == 202, response.text
+    return response.json()["id"]
+
+
+def test_question_scoped_to_one_document(
+    client: TestClient, search: OpenSearch, fake_llm: FakeLLM
+) -> None:
+    owner = sign_in(client, "a@example.org")
+    refunds = index_chunks(
+        search, owner, "refunds.txt", [REFUND], upload(client, "refunds.txt", REFUND)
+    )
+    shipping = index_chunks(
+        search, owner, "shipping.txt", [SHIPPING], upload(client, "shipping.txt", SHIPPING)
+    )
+    question = "How many days do customers have to request a refund?"
+
+    everything = ask(client, question).json()
+    assert refunds in {c["document_id"] for c in everything["citations"]}
+
+    scoped = ask(client, question, document_id=shipping).json()
+    assert {c["document_id"] for c in scoped["citations"]} <= {shipping}
+    assert refunds not in json.dumps(scoped)
+
+
+def test_scoping_to_another_users_document_is_404(client: TestClient, search: OpenSearch) -> None:
+    owner_a = sign_in(client, "a@example.org")
+    a_doc = index_chunks(search, owner_a, "a.txt", [REFUND], upload(client, "a.txt", REFUND))
+
+    sign_in(client, "b@example.org")
+    for document_id in (a_doc, str(uuid.uuid4())):
+        response = ask(client, "What is the refund policy?", document_id=document_id)
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Document not found"
 
 
 def test_hybrid_query_returns_only_the_callers_chunks(

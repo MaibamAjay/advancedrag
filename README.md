@@ -216,7 +216,7 @@ npm run lint && npm run typecheck && npm test
 | Suite | Covers |
 | --- | --- |
 | Backend unit | Settings, sparse token maps, hybrid query building (owner filter on both sub-queries), prompts and citations, chunk splitting at every level, worker retry rules |
-| Backend API | Register/login/logout, sessions, rate limits, request ids, uploads (202/409/413/415), ownership (404 for other users' documents), chat (answers, streaming, no-answer, debug ranks) |
+| Backend API | Register/login/logout, sessions, rate limits, request ids, uploads (202/409/413/415), ownership (404 for other users' documents), chat (answers, streaming, no-answer, debug ranks, scoping to one document) |
 | Backend SSO | A fake OpenID provider: valid sign-in, bad state, wrong audience, expired token, wrong nonce, bad signature, Microsoft tenant rules, every linking rule |
 | Backend search and ingest | Index/alias/RRF setup, a user only retrieves their own chunks, Docling conversion, re-ingestion without duplicates, corrupt files |
 | Frontend (Vitest) | The API client always sends the session cookie; documents list statuses; citations show file and pages |

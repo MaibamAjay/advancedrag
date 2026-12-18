@@ -16,10 +16,13 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from opensearchpy import AsyncOpenSearch
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.auth.deps import CurrentUser, SettingsDep
 from app.clients.llm import LLMClient, LLMError
 from app.config import ApiSettings
+from app.db.models import Document
+from app.db.session import SessionDep
 from app.logs import request_id_var
 from app.rag.embeddings import Encoders
 from app.rag.generation import NO_ANSWER, build_prompt, citations_for
@@ -42,6 +45,8 @@ router = APIRouter(tags=["chat"])
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    # Ask one of your documents only; None searches all of them.
+    document_id: uuid.UUID | None = None
     stream: bool = False
     debug: bool = False
 
@@ -128,10 +133,11 @@ async def _retrieve(
         owner_id,
         size=settings.context_top_k,
         candidates=settings.candidates_per_query,
+        document_id=body.document_id,
     )
     chunks, similarity = await asyncio.gather(
         hybrid_search(search, index, settings.opensearch_pipeline, query),
-        best_dense_similarity(search, index, vector, owner_id),
+        best_dense_similarity(search, index, vector, owner_id, body.document_id),
     )
     search_ms = _ms(start)
 
@@ -144,11 +150,14 @@ async def _retrieve(
             subquery_ranks(
                 search,
                 index,
-                dense_subquery(vector, owner_id, settings.candidates_per_query),
+                dense_subquery(vector, owner_id, settings.candidates_per_query, body.document_id),
                 settings.candidates_per_query,
             ),
             subquery_ranks(
-                search, index, sparse_subquery(tokens, owner_id), settings.candidates_per_query
+                search,
+                index,
+                sparse_subquery(tokens, owner_id, body.document_id),
+                settings.candidates_per_query,
             ),
         )
         debug = [
@@ -227,8 +236,18 @@ async def _stream(r: Retrieval, llm: LLMClient) -> AsyncIterator[str]:
 
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
-    body: ChatRequest, request: Request, user: CurrentUser, settings: SettingsDep
+    body: ChatRequest,
+    request: Request,
+    user: CurrentUser,
+    settings: SettingsDep,
+    session: SessionDep,
 ) -> ChatResponse | StreamingResponse:
+    if body.document_id is not None:
+        owned = await session.scalar(
+            select(Document.id).where(Document.id == body.document_id, Document.owner_id == user.id)
+        )
+        if owned is None:  # another user's document is "not found", never "forbidden"
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
     retrieval = await _retrieve(request, settings, user.id, body)
     llm: LLMClient = request.app.state.llm
 

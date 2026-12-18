@@ -1,7 +1,20 @@
-import { useEffect, useState } from "react";
-import { api, PROVIDER_LABELS, Provider, ssoLoginUrl, User } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import "./Home.css";
+import { api, DocumentInfo, PROVIDER_LABELS, Provider, ssoLoginUrl, User } from "../api";
+import { BRAND, BrandMark } from "../brand";
 import Chat from "./Chat";
 import Documents from "./Documents";
+
+type Tab = "chat" | "documents" | "account";
+const POLL_MS = 3000;
+const TABS: Tab[] = ["chat", "documents", "account"];
+
+function initials(user: User): string {
+  const source = user.display_name?.trim() || user.email.split("@")[0];
+  const words = source.split(/[\s._-]+/).filter(Boolean);
+  const letters = words.length > 1 ? words[0][0] + words[words.length - 1][0] : source.slice(0, 2);
+  return letters.toUpperCase();
+}
 
 interface Props {
   user: User;
@@ -10,7 +23,8 @@ interface Props {
 
 export default function Home({ user, onSignedOut }: Props) {
   const [enabled, setEnabled] = useState<Provider[]>([]);
-  const [tab, setTab] = useState<"chat" | "documents" | "account">("chat");
+  const [tab, setTab] = useState<Tab>("chat");
+  const [documents, setDocuments] = useState<DocumentInfo[]>([]);
 
   useEffect(() => {
     api
@@ -18,6 +32,27 @@ export default function Home({ user, onSignedOut }: Props) {
       .then((r) => setEnabled(r.providers))
       .catch(() => setEnabled([]));
   }, []);
+
+  const refreshDocuments = useCallback(() => {
+    api
+      .listDocuments()
+      .then((r) => setDocuments(r.documents))
+      .catch(() => {
+        // keep the last list; the next refresh retries
+      });
+  }, []);
+
+  // Reload the list whenever the user comes back to the chat (new uploads may be ready),
+  // and poll while anything there is still being processed.
+  useEffect(() => {
+    if (tab === "chat") refreshDocuments();
+  }, [tab, refreshDocuments]);
+  const processing = documents.some((d) => d.status === "queued" || d.status === "processing");
+  useEffect(() => {
+    if (tab !== "chat" || !processing) return;
+    const timer = window.setInterval(refreshDocuments, POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [tab, processing, refreshDocuments]);
 
   async function signOut() {
     try {
@@ -28,58 +63,78 @@ export default function Home({ user, onSignedOut }: Props) {
   }
 
   const linkable = enabled.filter((p) => !user.providers.includes(p));
+  const ready = documents.filter((d) => d.status === "ready");
+  const name = user.display_name?.trim() || user.email;
 
   return (
-    <main>
-      <header className="bar">
-        <strong>RAG platform</strong>
-        <span>
-          {user.display_name ?? user.email}{" "}
-          <button type="button" className="secondary" onClick={signOut}>
-            Sign out
-          </button>
-        </span>
+    <div className="app">
+      <header className="app-header">
+        <div className="app-header-inner">
+          <div className="app-brand">
+            <BrandMark size={20} />
+            <span className="app-title">{BRAND}</span>
+            <span className="app-chip">
+              {ready.length} {ready.length === 1 ? "doc" : "docs"}
+            </span>
+          </div>
+
+          <nav className="app-tabs" aria-label="Workspace sections">
+            {TABS.map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={tab === t ? "app-tab active" : "app-tab"}
+                aria-current={tab === t ? "page" : undefined}
+                onClick={() => setTab(t)}
+              >
+                {t[0].toUpperCase() + t.slice(1)}
+              </button>
+            ))}
+          </nav>
+
+          <div className="app-user">
+            <span className="app-avatar" aria-hidden="true">
+              {initials(user)}
+            </span>
+            <span className="app-user-name">{name}</span>
+            <button type="button" className="app-btn-secondary" onClick={signOut}>
+              Sign out
+            </button>
+          </div>
+        </div>
       </header>
 
-      <nav className="tabs">
-        {(["chat", "documents", "account"] as const).map((name) => (
-          <button
-            key={name}
-            type="button"
-            className={tab === name ? "tab active" : "tab"}
-            onClick={() => setTab(name)}
-          >
-            {name[0].toUpperCase() + name.slice(1)}
-          </button>
-        ))}
-      </nav>
-
-      {tab === "chat" && <Chat />}
-      {tab === "documents" && <Documents />}
-      {tab === "account" && (
-        <section>
-          <h2>Account</h2>
-          <ul>
-            <li>Email: {user.email}</li>
-            <li>Password sign-in: {user.has_password ? "yes" : "no"}</li>
-            <li>
-              Linked sign-in providers:{" "}
-              {user.providers.length
-                ? user.providers.map((p) => PROVIDER_LABELS[p]).join(", ")
-                : "none"}
-            </li>
-          </ul>
-          {linkable.length > 0 && (
-            <div className="sso">
-              {linkable.map((p) => (
-                <a key={p} className="button secondary" href={ssoLoginUrl(p)}>
-                  Link {PROVIDER_LABELS[p]} account
-                </a>
-              ))}
+      <main className={`app-main app-main-${tab}`}>
+        {tab === "chat" && <Chat documents={documents} onDocumentsChanged={refreshDocuments} />}
+        {tab === "documents" && <Documents />}
+        {tab === "account" && (
+          <section className="app-page">
+            <h1 className="app-page-title">Account</h1>
+            <div className="app-card">
+              <dl className="app-facts">
+                <dt>Email</dt>
+                <dd>{user.email}</dd>
+                <dt>Name</dt>
+                <dd>{user.display_name ?? "Not set"}</dd>
+                <dt>Password sign-in</dt>
+                <dd>{user.has_password ? "Yes" : "No"}</dd>
+                <dt>Linked sign-in providers</dt>
+                <dd>{user.providers.length ? user.providers.map((p) => PROVIDER_LABELS[p]).join(", ") : "None"}</dd>
+              </dl>
+              {linkable.length > 0 && (
+                <div className="app-card-actions">
+                  {linkable.map((p) => (
+                    <a key={p} className="app-btn-secondary" href={ssoLoginUrl(p)}>
+                      Link {PROVIDER_LABELS[p]} account
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </section>
-      )}
-    </main>
+          </section>
+        )}
+      </main>
+
+    </div>
   );
 }

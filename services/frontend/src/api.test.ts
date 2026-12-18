@@ -61,6 +61,11 @@ describe("api client", () => {
     expect(JSON.parse(init.body as string)).toEqual({ question: "question?", stream: true });
     expect(tokens).toEqual(["Hi ", "[1]"]);
     expect(response.answer).toBe("Hi [1]");
+
+    // Scoped to one document: the id goes along with the question.
+    await streamChat("question?", () => {}, undefined, "doc-9");
+    const [, scoped] = (fetchMock.mock.calls as unknown as [string, RequestInit][])[1];
+    expect(JSON.parse(scoped.body as string)).toEqual({ question: "question?", stream: true, document_id: "doc-9" });
   });
 });
 
