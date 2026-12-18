@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, PROVIDER_LABELS, Provider, ssoLoginUrl, User } from "../api";
+import Documents from "./Documents";
 
 interface Props {
   user: User;
@@ -38,8 +39,7 @@ export default function Home({ user, onSignedOut }: Props) {
         </span>
       </header>
 
-      <h1>Welcome{user.display_name ? `, ${user.display_name}` : ""}</h1>
-      <p>Documents and chat arrive in the next milestones.</p>
+      <Documents />
 
       <h2>Account</h2>
       <ul>

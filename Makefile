@@ -1,5 +1,5 @@
 # Shortcuts for daily commands. On Windows without `make`, run the command lines directly.
-.PHONY: up down build logs ps migrate test test-backend test-frontend lint format reset-db config-prod
+.PHONY: up down build logs ps migrate search-init test test-backend test-frontend lint format reset-db config-prod
 
 up:
 	docker compose up --build
@@ -19,6 +19,10 @@ ps:
 
 migrate:
 	docker compose run --rm backend alembic upgrade head
+
+# Create the OpenSearch chunk index, alias and RRF pipeline (the backend also does it at startup).
+search-init:
+	docker compose run --rm backend python -m app.search.setup
 
 test: test-backend test-frontend
 

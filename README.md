@@ -5,7 +5,7 @@ Postgres, OpenSearch (hybrid dense + sparse search) and Redis, behind one Nginx 
 The full spec is in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md); decisions taken while
 building are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
-> Status: milestone 2 (database and auth). A complete README arrives in milestone 5.
+> Status: milestone 3 (ingestion). A complete README arrives in milestone 5.
 
 ## Quick start (dev)
 
@@ -27,6 +27,10 @@ SSO (optional): set `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` and/or `MICROSOFT_
 in `.env`, and register these redirect URIs with the provider:
 `http://localhost:8080/api/auth/oauth/google/callback`, `http://localhost:8080/api/auth/oauth/microsoft/callback`.
 Providers without credentials are hidden on the login page.
+
+First start downloads the embedding models and Docling's layout models (about 1.2 GB) into the
+`model-cache` volume; later starts reuse them. `/api/health` returns 503 until the models are loaded.
+Supported uploads: PDF (with OCR for scanned pages), DOCX, PPTX, HTML, Markdown and text, up to 50 MB.
 
 ## Compose files
 

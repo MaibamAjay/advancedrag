@@ -13,6 +13,10 @@ x-app-env: &app-env
   STORAGE_DIR: /data/uploads
   HF_HOME: /models
   EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local}
+  DENSE_MODEL: ${DENSE_MODEL:-BAAI/bge-base-en-v1.5}
+  DENSE_DIM: ${DENSE_DIM:-768}
+  SPARSE_MODEL: ${SPARSE_MODEL:-opensearch-project/opensearch-neural-sparse-encoding-doc-v3-distill}
+  RRF_K: ${RRF_K:-60}
 
 x-app-volumes: &app-volumes
   - uploads:/data/uploads
@@ -49,6 +53,10 @@ services:
       MICROSOFT_TENANT: ${MICROSOFT_TENANT:-common}
       # Trust X-Forwarded-For from the proxy (the backend has no public port outside dev).
       FORWARDED_ALLOW_IPS: "*"
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+      DENSE_QUERY_PREFIX: "${DENSE_QUERY_PREFIX:-Represent this sentence for searching relevant passages: }"
+      CANDIDATES_PER_QUERY: ${CANDIDATES_PER_QUERY:-30}
+      CONTEXT_TOP_K: ${CONTEXT_TOP_K:-6}
     volumes: *app-volumes
     depends_on: *app-deps
     healthcheck:
@@ -62,6 +70,11 @@ services:
     environment:
       <<: *app-env
       DOCLING_OCR: ${DOCLING_OCR:-true}
+      MAX_PAGES: ${MAX_PAGES:-500}
+      CHUNK_MAX_TOKENS: ${CHUNK_MAX_TOKENS:-512}
+      CHUNK_OVERLAP_TOKENS: ${CHUNK_OVERLAP_TOKENS:-0}
+      EMBED_BATCH_SIZE: ${EMBED_BATCH_SIZE:-32}
+      SPARSE_DOC_TOP_K: ${SPARSE_DOC_TOP_K:-0}
     volumes: *app-volumes
     depends_on: *app-deps
 

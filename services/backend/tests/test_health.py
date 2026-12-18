@@ -19,18 +19,18 @@ def _client(probes: dict[str, Probe]) -> TestClient:
 
 
 def test_health_ok_when_all_checks_pass() -> None:
-    response = _client({"db": _ok, "redis": _ok, "opensearch": _ok}).get("/api/health")
+    names = ("db", "redis", "opensearch", "search_index", "models")
+    response = _client(dict.fromkeys(names, _ok)).get("/api/health")
     assert response.status_code == 200
-    assert response.json() == {
-        "status": "ok",
-        "checks": {"db": "ok", "redis": "ok", "opensearch": "ok"},
-    }
+    assert response.json() == {"status": "ok", "checks": dict.fromkeys(names, "ok")}
 
 
 def test_health_503_when_a_check_fails() -> None:
-    response = _client({"db": _ok, "redis": _fail, "opensearch": _ok}).get("/api/health")
+    probes = {"db": _ok, "redis": _fail, "opensearch": _ok, "search_index": _ok, "models": _fail}
+    response = _client(probes).get("/api/health")
     assert response.status_code == 503
     body = response.json()
     assert body["status"] == "error"
     assert body["checks"]["redis"] == "error"
     assert body["checks"]["db"] == "ok"
+    assert body["checks"]["models"] == "error"

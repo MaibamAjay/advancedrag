@@ -21,7 +21,11 @@ EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM base AS worker
-RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+# libgl1/libglib2.0: Docling's image stack. Fonts: PDFs often use the 14 standard PDF fonts
+# without embedding them; without metric-compatible fonts the rendered page that Docling's
+# layout model reads is missing text, and headings and paragraphs are lost.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgl1 libglib2.0-0 fontconfig fonts-urw-base35 fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked uv sync --locked --no-dev --extra ingest --no-install-project

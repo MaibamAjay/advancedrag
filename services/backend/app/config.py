@@ -41,6 +41,14 @@ class CommonSettings(DatabaseSettings):
     # Providers
     embedding_provider: Literal["local", "fake"] = "local"
 
+    # Embedding models (changing either means a new index; see docs/PROJECT_SPEC.md)
+    dense_model: str = "BAAI/bge-base-en-v1.5"
+    dense_dim: int = Field(default=768, gt=0)
+    sparse_model: str = "opensearch-project/opensearch-neural-sparse-encoding-doc-v3-distill"
+
+    # Hybrid search pipeline (RRF rank constant)
+    rrf_k: int = Field(default=60, gt=0)
+
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
@@ -61,6 +69,14 @@ class ApiSettings(CommonSettings):
     microsoft_client_id: str = ""
     microsoft_client_secret: SecretStr = SecretStr("")
     microsoft_tenant: str = "common"
+
+    # Uploads
+    max_upload_mb: int = Field(default=50, gt=0)
+
+    # Query side of retrieval
+    dense_query_prefix: str = "Represent this sentence for searching relevant passages: "
+    candidates_per_query: int = Field(default=30, gt=0)
+    context_top_k: int = Field(default=6, gt=0)
 
     # Sessions and login protection
     session_ttl_hours: int = 24
@@ -88,6 +104,19 @@ class WorkerSettings(CommonSettings):
     """Settings for the Celery ingestion worker."""
 
     docling_ocr: bool = True
+    max_pages: int = Field(default=500, gt=0)
+
+    # Chunking and embedding
+    chunk_max_tokens: int = Field(default=512, gt=16)
+    chunk_overlap_tokens: int = Field(default=0, ge=0)
+    embed_batch_size: int = Field(default=32, gt=0)
+    sparse_doc_top_k: int = Field(default=0, ge=0)  # 0 = keep every token
+
+    @model_validator(mode="after")
+    def _overlap_smaller_than_chunk(self) -> "WorkerSettings":
+        if self.chunk_overlap_tokens >= self.chunk_max_tokens // 2:
+            raise ValueError("CHUNK_OVERLAP_TOKENS must be less than half of CHUNK_MAX_TOKENS")
+        return self
 
 
 class ConfigError(SystemExit):
@@ -115,6 +144,13 @@ def get_database_settings() -> DatabaseSettings:
         return DatabaseSettings()  # type: ignore[call-arg]
     except ValidationError as exc:
         raise ConfigError(_format_error(exc, "migrations")) from None
+
+
+def get_common_settings() -> CommonSettings:
+    try:
+        return CommonSettings()  # type: ignore[call-arg]
+    except ValidationError as exc:
+        raise ConfigError(_format_error(exc, "search setup")) from None
 
 
 @lru_cache

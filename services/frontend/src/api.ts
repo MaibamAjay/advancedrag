@@ -46,6 +46,23 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   return (await response.json()) as T;
 }
 
+export type DocumentStatus = "queued" | "processing" | "ready" | "failed";
+
+export interface DocumentInfo {
+  id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  status: DocumentStatus;
+  error: string | null;
+  page_count: number | null;
+  chunk_count: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".pptx", ".html", ".htm", ".md", ".markdown", ".txt"];
+
 export const api = {
   me: () => apiFetch<User>("/auth/me"),
   providers: () => apiFetch<{ providers: Provider[] }>("/auth/providers"),
@@ -57,6 +74,13 @@ export const api = {
   login: (email: string, password: string) =>
     apiFetch<User>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   logout: () => apiFetch<void>("/auth/logout", { method: "POST" }),
+  listDocuments: () => apiFetch<{ documents: DocumentInfo[] }>("/documents"),
+  uploadDocument: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return apiFetch<DocumentInfo>("/documents", { method: "POST", body });
+  },
+  deleteDocument: (id: string) => apiFetch<void>(`/documents/${id}`, { method: "DELETE" }),
 };
 
 // SSO is a full-page redirect, not fetch.

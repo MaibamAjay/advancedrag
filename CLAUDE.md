@@ -17,8 +17,8 @@ Build one milestone at a time. After each one, run its checks, commit, list what
 | --- | --- | --- |
 | 1 | Skeleton and infrastructure | Done (commit `2166d5d`) |
 | 2 | Database and auth (Alembic 001, password + Google/Microsoft SSO, middleware, login pages) | Done |
-| 3 | Ingestion (upload, storage, Celery task, Docling, chunking, dense + sparse encoders, OpenSearch index/alias/RRF pipeline) | Next |
-| 4 | Retrieval and chat (hybrid query, rerank hook, no-answer guard, generation with citations, SSE) | To do |
+| 3 | Ingestion (upload, storage, Celery task, Docling, chunking, dense + sparse encoders, OpenSearch index/alias/RRF pipeline) | Done |
+| 4 | Retrieval and chat (hybrid query, rerank hook, no-answer guard, generation with citations, SSE) | Next |
 | 5 | Tests, CI workflows, `eval/`, full README | To do |
 
 ## Architecture
@@ -41,12 +41,15 @@ The backend and worker are one uv project and one Dockerfile. They share the `up
 
 - `main.py`: app factory (`create_app(settings, oauth_transport=)`), lifespan builds clients, session factory and health probes; middleware; routers under `/api`
 - `config.py`: the **only** place that reads env vars. `CommonSettings` → `ApiSettings` (backend) / `WorkerSettings` (worker). Use `get_api_settings()` / `get_worker_settings()`. A missing value raises `ConfigError` naming the env var.
-- `api/`: routers (`health.py`, `auth.py`) and `errors.py` (the one error body)
+- `api/`: routers (`health.py`, `auth.py`, `documents.py`) and `errors.py` (the one error body)
 - `middleware.py`: request id (reuse or generate `X-Request-ID`), JSON access log, last-resort 500 handler. `logs.py`: JSON formatter + `request_id_var`
 - `auth/`: `passwords.py` (argon2), `tokens.py` (session JWT cookie), `deps.py` (`CurrentUser`, `OptionalUser`, `SettingsDep`), `rate_limit.py`, `oauth.py` (Authlib OIDC, claim rules), `linking.py` (SSO user resolution), `schemas.py`
 - `db/`: `models.py` (User, UserIdentity, Document), `engine.py`, `session.py` (`SessionDep`). Migrations: `migrations/versions/` (`001_initial.py`), config `alembic.ini`
 - `db/`, `auth/`, `rag/`, `clients/`, `search/`, `storage/`, `worker/`: see the spec's monorepo structure
-- `worker/celery_app.py`: Celery instance `celery_app`. Tasks go in `worker/tasks.py`.
+- `rag/`: `formats.py` (supported uploads, shared), `embeddings.py` (Dense/SparseEncoder protocols, local + fake, `to_token_weights`, `load_encoders`), and worker-only `parsing.py` (Docling converter) and `chunking.py` (`structural_chunks`, `split_to_fit`, `HfTokenCounter`/`ApproxTokenCounter`)
+- `search/`: `client.py` (async for API, sync for worker), `setup.py` (`ensure_search`: index `chunks_v1` + alias `chunks` + pipeline `hybrid-rrf`; `python -m app.search.setup`)
+- `storage/base.py`: `Storage` protocol + `LocalStorage` (the `uploads` volume); keys `{owner_id}/{document_id}{ext}`
+- `worker/`: `celery_app.py` (Celery instance `celery_app`, JSON logging, request id from message headers, resources loaded in `worker_process_init`), `tasks.py` (`ingest_document`, retries for transient errors only), `ingest.py` (the pipeline + `Resources`), `resources.py`, `queue.py` (`CeleryJobQueue`: the API enqueues by task name, never importing worker code)
 
 ## Commands
 
@@ -63,7 +66,9 @@ docker compose run --rm backend alembic upgrade head                      # make
 # Backend (run inside services/backend)
 uv sync --locked                          # add --extra ingest for Docling locally
 uv run ruff check . && uv run ruff format --check .
-uv run pytest                             # needs the stack up (db + redis); -m "not slow" skips model tests
+uv run pytest                             # needs the stack up (db, redis, opensearch); slow tests excluded
+uv run pytest -m slow                     # real Docling + BGE tokenizer + OCR (downloads models once)
+uv sync --locked --extra ingest           # local env with Docling (needed for chunking/ingest tests)
 uv run alembic revision -m "..."          # new migration (DATABASE_URL must be set); `alembic check` for drift
 
 # Frontend (run inside services/frontend)
@@ -71,6 +76,8 @@ npm ci
 npm run typecheck
 npm run build
 ```
+
+- Search index: `make search-init` (`docker compose run --rm backend python -m app.search.setup`); the backend also does it at startup.
 
 Dev URLs:
 - App: http://localhost:8080
@@ -137,4 +144,10 @@ Dev URLs:
 - **Native Postgres on 5432:** this machine runs a Windows PostgreSQL 18 service on 5432, so the dev db is published on `127.0.0.1:5433`. Do not stop the user's service.
 - **Tests on Windows:** `tests/conftest.py` sets the selector event loop (psycopg async can't use Proactor) and uses `127.0.0.1`, not `localhost` (IPv6 `::1` first costs ~2 s per connection). Tests create and drop `rag_test` (refuses any db not ending in `_test`).
 - **Python 3.12 status phrases:** 422 is `unprocessable_entity` in error `code`s.
+- **Docling needs fonts on Linux:** the worker image installs `fonts-urw-base35` + `fonts-liberation`. Without them, PDFs with non-embedded standard fonts lose headings and text in layout analysis. Keep them.
+- **OCR is RapidOCR on ONNX Runtime** (set explicitly in `make_converter`). The automatic choice picks the PyTorch backend, which fails to load its models.
+- **transformers 5** removed `build_inputs_with_special_tokens`; count specials with `len(tok.encode("", add_special_tokens=True))`.
+- **Memory:** Docker Desktop has 7.5 GiB here. Backend ≈ 0.6 GiB (both encoders), worker ≈ 1 GiB idle and more while parsing, OpenSearch ≈ 1.8 GiB.
+- **Model cache:** the `model-cache` volume (≈1.2 GB: BGE, sparse encoder, Docling layout models) persists across restarts; `docker compose down -v` deletes it.
+- **Dev data from checks:** user `m3check@example.org` (password `m3 check password`) and `demo@example.org` exist in the dev db with sample documents.
 - **`.env`:** the local file exists with generated `POSTGRES_PASSWORD` and `JWT_SECRET`. `OPENAI_API_KEY` is a placeholder until the user fills it in, which is needed by milestone 4.

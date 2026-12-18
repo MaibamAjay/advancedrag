@@ -22,6 +22,8 @@ class HealthChecks(BaseModel):
     db: CheckResult
     redis: CheckResult
     opensearch: CheckResult
+    search_index: CheckResult  # chunk index alias and RRF pipeline exist
+    models: CheckResult  # both embedding models loaded
 
 
 class HealthResponse(BaseModel):

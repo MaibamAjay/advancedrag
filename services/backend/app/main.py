@@ -1,8 +1,11 @@
 """FastAPI app factory: settings, logging, middleware, shared clients, routers."""
 
+import asyncio
 import hashlib
 import hmac
 import logging
+import os
+import signal
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -11,7 +14,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.api import auth, health
+from app.api import auth, documents, health
 from app.api.errors import register_error_handlers
 from app.api.health import Probe
 from app.auth.oauth import build_oauth
@@ -21,7 +24,11 @@ from app.db.engine import make_async_engine
 from app.db.session import make_sessionmaker
 from app.logs import configure_logging
 from app.middleware import RequestContextMiddleware
+from app.rag.embeddings import Encoders, load_encoders
 from app.search.client import make_async_client
+from app.search.setup import check_search_ready, ensure_search
+from app.storage.base import LocalStorage
+from app.worker.queue import CeleryJobQueue, JobQueue
 
 logger = logging.getLogger(__name__)
 
@@ -35,10 +42,31 @@ def _derived_key(settings: ApiSettings, purpose: str) -> str:
     return hmac.new(secret, purpose.encode(), hashlib.sha256).hexdigest()
 
 
+async def _load_models(app: FastAPI, settings: ApiSettings) -> None:
+    """Load both encoders off the event loop; /api/health is 503 until done.
+
+    A failure (download error, DENSE_DIM mismatch) stops the process: the API
+    must not run without its query encoders.
+    """
+    try:
+        encoders: Encoders = await asyncio.to_thread(
+            load_encoders, settings, query_prefix=settings.dense_query_prefix
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.critical("could not load embedding models; shutting down", exc_info=True)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return
+    app.state.encoders = encoders
+    logger.info("embedding models loaded (%s)", settings.embedding_provider)
+
+
 def create_app(
     settings: ApiSettings | None = None,
     *,
     oauth_transport: httpx2.AsyncBaseTransport | None = None,
+    job_queue: JobQueue | None = None,
 ) -> FastAPI:
     settings = settings or get_api_settings()
     configure_logging(settings.log_level)
@@ -61,20 +89,37 @@ def create_app(
             if info.get("status") == "red":
                 raise RuntimeError("cluster status red")
 
+        async def check_search_index() -> None:
+            await check_search_ready(opensearch, settings)
+
+        async def check_models() -> None:
+            if app.state.encoders is None:
+                raise RuntimeError("embedding models still loading")
+
         probes: dict[str, Probe] = {
             "db": check_db,
             "redis": check_redis,
             "opensearch": check_opensearch,
+            "search_index": check_search_index,
+            "models": check_models,
         }
         app.state.engine = engine
         app.state.sessionmaker = make_sessionmaker(engine)
         app.state.redis = redis
         app.state.opensearch = opensearch
+        app.state.storage = LocalStorage(settings.storage_dir)
+        app.state.job_queue = job_queue or CeleryJobQueue(settings.redis_url)
         app.state.probes = probes
+        app.state.encoders = None
+
+        # Index, alias and pipeline; refuses to start on a vector dimension mismatch.
+        await ensure_search(opensearch, settings)
+        model_loading = asyncio.create_task(_load_models(app, settings))
         logger.info("backend started (env=%s)", settings.app_env)
         try:
             yield
         finally:
+            model_loading.cancel()
             await opensearch.close()
             await redis.aclose()
             await engine.dispose()
@@ -106,6 +151,7 @@ def create_app(
 
     app.include_router(health.router, prefix="/api")
     app.include_router(auth.router, prefix="/api")
+    app.include_router(documents.router, prefix="/api")
     return app
 
 
