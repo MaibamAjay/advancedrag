@@ -41,7 +41,9 @@ services:
     build: {context: ./services/backend, target: api}
     environment:
       <<: *app-env
-      OPENAI_API_KEY: ${OPENAI_API_KEY:?set in .env}
+      # Only the key for LLM_PROVIDER is required; the backend refuses to start without it.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
       LLM_MODEL: ${LLM_MODEL:?set in .env}
       JWT_SECRET: ${JWT_SECRET:?set in .env}
@@ -57,6 +59,7 @@ services:
       DENSE_QUERY_PREFIX: "${DENSE_QUERY_PREFIX:-Represent this sentence for searching relevant passages: }"
       CANDIDATES_PER_QUERY: ${CANDIDATES_PER_QUERY:-30}
       CONTEXT_TOP_K: ${CONTEXT_TOP_K:-6}
+      MIN_DENSE_SIMILARITY: ${MIN_DENSE_SIMILARITY:-0.45}
     volumes: *app-volumes
     depends_on: *app-deps
     healthcheck:

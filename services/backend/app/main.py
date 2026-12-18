@@ -14,10 +14,11 @@ from fastapi import FastAPI
 from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.api import auth, documents, health
+from app.api import auth, chat, documents, health
 from app.api.errors import register_error_handlers
 from app.api.health import Probe
 from app.auth.oauth import build_oauth
+from app.clients.llm import LLMClient, make_llm
 from app.clients.redis import make_async_redis
 from app.config import ApiSettings, get_api_settings
 from app.db.engine import make_async_engine
@@ -25,6 +26,8 @@ from app.db.session import make_sessionmaker
 from app.logs import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.rag.embeddings import Encoders, load_encoders
+from app.rag.rerank import NoopReranker
+from app.rag.retrieval import NoopRewriter
 from app.search.client import make_async_client
 from app.search.setup import check_search_ready, ensure_search
 from app.storage.base import LocalStorage
@@ -67,6 +70,7 @@ def create_app(
     *,
     oauth_transport: httpx2.AsyncBaseTransport | None = None,
     job_queue: JobQueue | None = None,
+    llm: LLMClient | None = None,
 ) -> FastAPI:
     settings = settings or get_api_settings()
     configure_logging(settings.log_level)
@@ -134,6 +138,9 @@ def create_app(
     )
     app.state.settings = settings
     app.state.oauth = build_oauth(settings, transport=oauth_transport)
+    app.state.llm = llm or make_llm(settings)
+    app.state.query_rewriter = NoopRewriter()
+    app.state.reranker = NoopReranker()
 
     # Middleware added last runs first: RequestContext wraps everything.
     # The session cookie only carries SSO state (state, nonce, PKCE verifier).
@@ -152,6 +159,7 @@ def create_app(
     app.include_router(health.router, prefix="/api")
     app.include_router(auth.router, prefix="/api")
     app.include_router(documents.router, prefix="/api")
+    app.include_router(chat.router, prefix="/api")
     return app
 
 

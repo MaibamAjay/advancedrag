@@ -1,0 +1,245 @@
+"""POST /api/chat: question -> answer with citations; Server-Sent Events when stream=true.
+
+Pipeline: rewrite hook -> encode (dense + sparse, off the event loop) -> hybrid search
+with RRF -> rerank hook -> no-answer guard -> generate -> citations.
+"""
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+
+from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
+from opensearchpy import AsyncOpenSearch
+from pydantic import BaseModel, Field
+
+from app.auth.deps import CurrentUser, SettingsDep
+from app.clients.llm import LLMClient, LLMError
+from app.config import ApiSettings
+from app.logs import request_id_var
+from app.rag.embeddings import Encoders
+from app.rag.generation import NO_ANSWER, build_prompt, citations_for
+from app.rag.rerank import Reranker
+from app.rag.retrieval import (
+    QueryRewriter,
+    RetrievedChunk,
+    best_dense_similarity,
+    build_hybrid_query,
+    dense_subquery,
+    hybrid_search,
+    sparse_subquery,
+    subquery_ranks,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["chat"])
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    stream: bool = False
+    debug: bool = False
+
+
+class Citation(BaseModel):
+    number: int
+    document_id: uuid.UUID
+    filename: str
+    page_from: int | None
+    page_to: int | None
+    snippet: str
+
+
+class Timings(BaseModel):
+    encode: float
+    search: float
+    generation: float
+
+
+class DebugChunk(BaseModel):
+    """Where each context chunk ranked in each sub-query alone (None = not in its top list)."""
+
+    number: int
+    chunk_id: str
+    fused_score: float
+    dense_rank: int | None
+    sparse_rank: int | None
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    citations: list[Citation]
+    reranked: bool
+    no_answer: bool
+    timings: Timings
+    debug: list[DebugChunk] | None = None
+
+
+@dataclass
+class Retrieval:
+    question: str
+    chunks: list[RetrievedChunk]
+    reranked: bool
+    no_answer: bool
+    encode_ms: float
+    search_ms: float
+    debug: list[DebugChunk] | None = field(default=None)
+
+
+def _ms(start: float) -> float:
+    return round((time.perf_counter() - start) * 1000, 1)
+
+
+async def _retrieve(
+    request: Request, settings: ApiSettings, owner_id: uuid.UUID, body: ChatRequest
+) -> Retrieval:
+    state = request.app.state
+    encoders: Encoders | None = state.encoders
+    if encoders is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Models are still loading")
+    rewriter: QueryRewriter = state.query_rewriter
+    reranker: Reranker = state.reranker
+    search: AsyncOpenSearch = state.opensearch
+    index = settings.opensearch_index
+
+    question = rewriter.rewrite(body.question.strip())
+
+    start = time.perf_counter()
+    # CPU-bound: run in the thread pool, never on the event loop.
+    vector, tokens = await asyncio.gather(
+        asyncio.to_thread(encoders.dense.encode_query, question),
+        asyncio.to_thread(encoders.sparse.encode_query, question),
+    )
+    encode_ms = _ms(start)
+
+    start = time.perf_counter()
+    query = build_hybrid_query(
+        vector,
+        tokens,
+        owner_id,
+        size=settings.context_top_k,
+        candidates=settings.candidates_per_query,
+    )
+    chunks, similarity = await asyncio.gather(
+        hybrid_search(search, index, settings.opensearch_pipeline, query),
+        best_dense_similarity(search, index, vector, owner_id),
+    )
+    search_ms = _ms(start)
+
+    chunks = await reranker.rerank(question, chunks)
+    no_answer = not chunks or similarity is None or similarity < settings.min_dense_similarity
+
+    debug = None
+    if body.debug and chunks:
+        dense_ranks, sparse_ranks = await asyncio.gather(
+            subquery_ranks(
+                search,
+                index,
+                dense_subquery(vector, owner_id, settings.candidates_per_query),
+                settings.candidates_per_query,
+            ),
+            subquery_ranks(
+                search, index, sparse_subquery(tokens, owner_id), settings.candidates_per_query
+            ),
+        )
+        debug = [
+            DebugChunk(
+                number=i,
+                chunk_id=c.chunk_id,
+                fused_score=round(c.score, 6),
+                dense_rank=dense_ranks.get(c.chunk_id),
+                sparse_rank=sparse_ranks.get(c.chunk_id),
+            )
+            for i, c in enumerate(chunks, start=1)
+        ]
+
+    logger.info(
+        "retrieved %d chunks (best similarity %s, no_answer=%s)",
+        len(chunks),
+        None if similarity is None else round(similarity, 3),
+        no_answer,
+    )
+    return Retrieval(question, chunks, reranker.reranked, no_answer, encode_ms, search_ms, debug)
+
+
+def _response(r: Retrieval, answer: str, generation_ms: float) -> ChatResponse:
+    citations = [] if r.no_answer else citations_for(answer, r.chunks)
+    return ChatResponse(
+        answer=answer,
+        citations=[
+            Citation(
+                number=c.number,
+                document_id=uuid.UUID(c.chunk.document_id),
+                filename=c.chunk.filename,
+                page_from=c.chunk.page_from,
+                page_to=c.chunk.page_to,
+                snippet=c.snippet,
+            )
+            for c in citations
+        ],
+        reranked=r.reranked,
+        no_answer=r.no_answer,
+        timings=Timings(encode=r.encode_ms, search=r.search_ms, generation=generation_ms),
+        debug=r.debug,
+    )
+
+
+def _sse(event: str, data: object) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+async def _stream(r: Retrieval, llm: LLMClient) -> AsyncIterator[str]:
+    """Events: `token` {text} ... then `done` (the full ChatResponse) or `error` {detail}."""
+    start = time.perf_counter()
+    if r.no_answer:
+        yield _sse("token", {"text": NO_ANSWER})
+        yield _sse("done", _response(r, NO_ANSWER, 0.0).model_dump(mode="json"))
+        return
+    instructions, prompt = build_prompt(r.question, r.chunks)
+    parts: list[str] = []
+    try:
+        async for delta in llm.stream(instructions, prompt):
+            parts.append(delta)
+            yield _sse("token", {"text": delta})
+    except LLMError as exc:
+        logger.error("llm stream failed: %s", exc)
+        yield _sse(
+            "error",
+            {"detail": "The language model is unavailable", "request_id": request_id_var.get()},
+        )
+        return
+    answer = "".join(parts).strip()
+    yield _sse("done", _response(r, answer, _ms(start)).model_dump(mode="json"))
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def chat(
+    body: ChatRequest, request: Request, user: CurrentUser, settings: SettingsDep
+) -> ChatResponse | StreamingResponse:
+    retrieval = await _retrieve(request, settings, user.id, body)
+    llm: LLMClient = request.app.state.llm
+
+    if body.stream:
+        return StreamingResponse(
+            _stream(retrieval, llm),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    if retrieval.no_answer:  # nothing relevant: answer without calling the model
+        return _response(retrieval, NO_ANSWER, 0.0)
+    instructions, prompt = build_prompt(retrieval.question, retrieval.chunks)
+    start = time.perf_counter()
+    try:
+        answer = (await llm.generate(instructions, prompt)).strip()
+    except LLMError as exc:
+        logger.error("llm call failed: %s", exc)
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "The language model is unavailable"
+        ) from None
+    return _response(retrieval, answer, _ms(start))

@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 from pathlib import PurePath
 from typing import Annotated, BinaryIO, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile, status
 from opensearchpy import AsyncOpenSearch
@@ -175,6 +176,33 @@ async def get_document(
     document_id: uuid.UUID, user: CurrentUser, session: SessionDep
 ) -> DocumentResponse:
     return DocumentResponse.model_validate(await _owned_document(session, user, document_id))
+
+
+@router.get("/{document_id}/file", response_class=Response)
+async def download_document(
+    document_id: uuid.UUID, request: Request, user: CurrentUser, session: SessionDep
+) -> Response:
+    """The original file. PDFs open inline (citations link to `#page=N`); other types download.
+
+    User files never run as active content on our origin: `sandbox` CSP and nosniff.
+    """
+    doc = await _owned_document(session, user, document_id)
+    storage: Storage = request.app.state.storage
+    try:
+        data = await run_in_threadpool(storage.read, doc.storage_key)
+    except FileNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found") from None
+    disposition = "inline" if doc.content_type == "application/pdf" else "attachment"
+    return Response(
+        content=data,
+        media_type=doc.content_type,
+        headers={
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(doc.filename)}",
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

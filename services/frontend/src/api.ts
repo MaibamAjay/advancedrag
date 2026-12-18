@@ -61,6 +61,88 @@ export interface DocumentInfo {
   updated_at: string;
 }
 
+export interface Citation {
+  number: number;
+  document_id: string;
+  filename: string;
+  page_from: number | null;
+  page_to: number | null;
+  snippet: string;
+}
+
+export interface ChatResponse {
+  answer: string;
+  citations: Citation[];
+  reranked: boolean;
+  no_answer: boolean;
+  timings: { encode: number; search: number; generation: number };
+}
+
+/** Link to the cited file; PDF viewers jump to `#page=N`. */
+export function citationHref(c: Citation): string {
+  const page = c.page_from ? `#page=${c.page_from}` : "";
+  return `/api/documents/${c.document_id}/file${page}`;
+}
+
+export function pagesLabel(c: Pick<Citation, "page_from" | "page_to">): string {
+  if (c.page_from === null) return "";
+  if (c.page_to === null || c.page_to === c.page_from) return `p. ${c.page_from}`;
+  return `pp. ${c.page_from}–${c.page_to}`;
+}
+
+/**
+ * Ask a question and stream the answer (Server-Sent Events over a POST response).
+ * Calls onToken for each piece of text; resolves with the final response.
+ */
+export async function streamChat(
+  question: string,
+  onToken: (text: string) => void,
+  signal?: AbortSignal,
+): Promise<ChatResponse> {
+  const response = await fetch("/api/chat", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify({ question, stream: true }),
+    signal,
+  });
+  if (!response.ok || !response.body) {
+    let message = response.statusText || "Request failed";
+    try {
+      message = ((await response.json()) as { detail?: string }).detail ?? message;
+    } catch {
+      // not JSON
+    }
+    throw new ApiError(response.status, message, response.headers.get("X-Request-ID"));
+  }
+
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let boundary: number;
+    while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let event = "message";
+      let data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event: ")) event = line.slice(7);
+        else if (line.startsWith("data: ")) data += line.slice(6);
+      }
+      const payload = JSON.parse(data) as Record<string, unknown>;
+      if (event === "token") onToken(payload.text as string);
+      else if (event === "done") return payload as unknown as ChatResponse;
+      else if (event === "error") {
+        throw new ApiError(502, (payload.detail as string) ?? "Answer failed", null);
+      }
+    }
+  }
+  throw new ApiError(502, "The answer stream ended unexpectedly", null);
+}
+
 export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".pptx", ".html", ".htm", ".md", ".markdown", ".txt"];
 
 export const api = {

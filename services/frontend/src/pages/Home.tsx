@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, PROVIDER_LABELS, Provider, ssoLoginUrl, User } from "../api";
+import Chat from "./Chat";
 import Documents from "./Documents";
 
 interface Props {
@@ -9,6 +10,7 @@ interface Props {
 
 export default function Home({ user, onSignedOut }: Props) {
   const [enabled, setEnabled] = useState<Provider[]>([]);
+  const [tab, setTab] = useState<"chat" | "documents" | "account">("chat");
 
   useEffect(() => {
     api
@@ -39,25 +41,44 @@ export default function Home({ user, onSignedOut }: Props) {
         </span>
       </header>
 
-      <Documents />
+      <nav className="tabs">
+        {(["chat", "documents", "account"] as const).map((name) => (
+          <button
+            key={name}
+            type="button"
+            className={tab === name ? "tab active" : "tab"}
+            onClick={() => setTab(name)}
+          >
+            {name[0].toUpperCase() + name.slice(1)}
+          </button>
+        ))}
+      </nav>
 
-      <h2>Account</h2>
-      <ul>
-        <li>Email: {user.email}</li>
-        <li>Password sign-in: {user.has_password ? "yes" : "no"}</li>
-        <li>
-          Linked sign-in providers:{" "}
-          {user.providers.length ? user.providers.map((p) => PROVIDER_LABELS[p]).join(", ") : "none"}
-        </li>
-      </ul>
-      {linkable.length > 0 && (
-        <div className="sso">
-          {linkable.map((p) => (
-            <a key={p} className="button secondary" href={ssoLoginUrl(p)}>
-              Link {PROVIDER_LABELS[p]} account
-            </a>
-          ))}
-        </div>
+      {tab === "chat" && <Chat />}
+      {tab === "documents" && <Documents />}
+      {tab === "account" && (
+        <section>
+          <h2>Account</h2>
+          <ul>
+            <li>Email: {user.email}</li>
+            <li>Password sign-in: {user.has_password ? "yes" : "no"}</li>
+            <li>
+              Linked sign-in providers:{" "}
+              {user.providers.length
+                ? user.providers.map((p) => PROVIDER_LABELS[p]).join(", ")
+                : "none"}
+            </li>
+          </ul>
+          {linkable.length > 0 && (
+            <div className="sso">
+              {linkable.map((p) => (
+                <a key={p} className="button secondary" href={ssoLoginUrl(p)}>
+                  Link {PROVIDER_LABELS[p]} account
+                </a>
+              ))}
+            </div>
+          )}
+        </section>
       )}
     </main>
   );

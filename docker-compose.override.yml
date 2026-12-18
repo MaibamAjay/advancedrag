@@ -1,27 +1,40 @@
 # Dev only: loaded automatically by `docker compose up`.
-# Source folders are bind-mounted for hot reload. File events from Windows/macOS
-# bind mounts do not reach Linux containers, so watchers poll instead.
+#
+# Each service's whole folder is bind-mounted, so code and config changes never need an
+# image rebuild:
+#   - Python and TypeScript changes reload on their own (uvicorn --reload, Celery via
+#     watchfiles, Vite HMR; edits to vite.config.ts restart Vite).
+#   - Dependency changes (uv.lock, package-lock.json) only need a restart: each container
+#     runs `uv sync` / `npm install` at start, a no-op when nothing changed.
+#     docker compose restart backend worker    |    docker compose restart frontend
+#   - deploy/nginx.conf is mounted too: docker compose exec proxy nginx -s reload
+# Installed packages stay inside the containers (/opt/venv, the node_modules volume), so
+# Windows builds on the host never mix with Linux ones.
+# File events from Windows/macOS bind mounts do not reach Linux containers: watchers poll.
 services:
   frontend:
     build: {target: dev}
+    command: ["sh", "-c", "npm install --no-audit --no-fund --loglevel=error && exec npm run dev -- --host 0.0.0.0 --port 80"]
     environment:
       VITE_USE_POLLING: "true"
-    volumes: ["./services/frontend/src:/app/src"]
+    volumes:
+      - ./services/frontend:/app
+      - frontend-node-modules:/app/node_modules   # Linux packages; hides the host's node_modules
 
   backend:
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: ["sh", "-c", "uv sync --locked --no-dev --quiet && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app"]
     environment:
       WATCHFILES_FORCE_POLLING: "true"
     volumes:                                       # added to the base volumes
-      - ./services/backend/app:/app/app
-      - ./services/backend/migrations:/app/migrations
+      - ./services/backend:/app
     ports: ["8000:8000"]
 
   worker:
-    command: watchfiles --filter python "celery -A app.worker.celery_app worker --concurrency=1 --loglevel=info" app
+    command: ["sh", "-c", "uv sync --locked --no-dev --extra ingest --quiet && exec watchfiles --filter python 'celery -A app.worker.celery_app worker --concurrency=1 --loglevel=info' app"]
     environment:
       WATCHFILES_FORCE_POLLING: "true"
-    volumes: ["./services/backend/app:/app/app"]
+    volumes:
+      - ./services/backend:/app
 
   db:
     ports: ["127.0.0.1:5433:5432"]   # 5433: a native Postgres often owns 5432 on dev machines
@@ -31,3 +44,6 @@ services:
 
   redis:
     ports: ["127.0.0.1:6379:6379"]   # backend tests run against it from the host
+
+volumes:
+  frontend-node-modules:

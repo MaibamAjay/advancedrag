@@ -54,13 +54,15 @@ _TEST_ENV = {
     # A separate index and pipeline, so tests never touch the dev data.
     "OPENSEARCH_INDEX": "chunks_test",
     "OPENSEARCH_PIPELINE": "hybrid-rrf-test",
-    "DENSE_DIM": "32",
+    "DENSE_DIM": "256",  # fake hash vectors: enough buckets that unrelated texts do not collide
     "STORAGE_DIR": tempfile.mkdtemp(prefix="rag-test-uploads-"),
     "LLM_PROVIDER": "fake",
     "LLM_MODEL": "fake-model",
     "EMBEDDING_PROVIDER": "fake",
     "JWT_SECRET": "test-secret-" + "x" * 32,
     "PUBLIC_BASE_URL": "http://localhost:8080",
+    # Fake encoders give lower similarities than BGE; see tests/test_chat_api.py.
+    "MIN_DENSE_SIMILARITY": "0.2",
 }
 # Tests always use the test database and search index, whatever the shell says.
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
@@ -164,6 +166,13 @@ def job_queue() -> FakeJobQueue:
 
 
 @pytest.fixture
+def fake_llm() -> "FakeLLM":
+    from app.clients.llm import FakeLLM
+
+    return FakeLLM()
+
+
+@pytest.fixture
 def fake_oidc() -> "FakeOidcProvider":
     from tests.fake_oidc import FakeOidcProvider
 
@@ -177,6 +186,7 @@ def client(
     clean_search: None,
     fake_oidc: "FakeOidcProvider",
     job_queue: FakeJobQueue,
+    fake_llm: "FakeLLM",
 ) -> Iterator["TestClient"]:
     """API client on the test database, with both SSO providers enabled (fake provider)."""
     from fastapi.testclient import TestClient
@@ -192,7 +202,9 @@ def client(
         microsoft_client_secret="microsoft-secret",
         microsoft_tenant=fake_oidc.microsoft_tenant,
     )
-    app = create_app(settings, oauth_transport=fake_oidc.transport(), job_queue=job_queue)
+    app = create_app(
+        settings, oauth_transport=fake_oidc.transport(), job_queue=job_queue, llm=fake_llm
+    )
     with TestClient(app) as test_client:
         yield test_client
 
@@ -200,4 +212,5 @@ def client(
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
+    from app.clients.llm import FakeLLM
     from tests.fake_oidc import FakeOidcProvider

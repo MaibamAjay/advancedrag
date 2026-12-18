@@ -130,3 +130,66 @@ table.documents td {
   color: #b00020;
   font-size: 0.9em;
 }
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin: 1rem 0;
+  border-bottom: 1px solid #ddd;
+}
+.tab {
+  background: none;
+  color: #444;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+}
+.tab.active {
+  color: #1f4fd1;
+  border-bottom-color: #1f4fd1;
+}
+.turn {
+  border-bottom: 1px solid #eee;
+  padding: 0.75rem 0;
+}
+.question {
+  font-weight: 600;
+  margin: 0 0 0.5rem;
+}
+.answer {
+  white-space: pre-wrap;
+}
+.answer.no-answer {
+  color: #666;
+  font-style: italic;
+}
+.cite-marker {
+  font-size: 0.75em;
+  vertical-align: super;
+  text-decoration: none;
+  padding: 0 0.15em;
+}
+.citations {
+  font-size: 0.9em;
+  padding-left: 1.5rem;
+}
+.citations li {
+  margin: 0.4rem 0;
+}
+.snippet {
+  color: #555;
+  font-size: 0.9em;
+}
+form.ask {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  align-items: flex-end;
+}
+form.ask textarea {
+  flex: 1;
+  font: inherit;
+  padding: 0.5rem;
+  border: 1px solid #bbb;
+  border-radius: 4px;
+  resize: vertical;
+}

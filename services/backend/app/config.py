@@ -57,9 +57,10 @@ class CommonSettings(DatabaseSettings):
 class ApiSettings(CommonSettings):
     """Settings for the FastAPI backend."""
 
-    llm_provider: Literal["openai", "fake"] = "openai"
+    llm_provider: Literal["openai", "gemini", "fake"] = "openai"  # see app/clients/llm.py
     llm_model: str
     openai_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
     jwt_secret: SecretStr = Field(min_length=32)
     public_base_url: str = "http://localhost:8080"
 
@@ -77,6 +78,10 @@ class ApiSettings(CommonSettings):
     dense_query_prefix: str = "Represent this sentence for searching relevant passages: "
     candidates_per_query: int = Field(default=30, gt=0)
     context_top_k: int = Field(default=6, gt=0)
+    # No-answer guard: below this cosine similarity (best dense match) nothing is relevant.
+    # Calibrated on bge-base-en-v1.5: related questions ~0.6-0.75, unrelated ~0.3-0.35.
+    min_dense_similarity: float = Field(default=0.45, ge=-1.0, le=1.0)
+    llm_timeout_s: float = Field(default=60.0, gt=0)
 
     # Sessions and login protection
     session_ttl_hours: int = 24
@@ -92,11 +97,15 @@ class ApiSettings(CommonSettings):
         return False
 
     @model_validator(mode="after")
-    def _llm_key_required_for_openai(self) -> "ApiSettings":
-        if self.llm_provider == "openai" and not (
-            self.openai_api_key and self.openai_api_key.get_secret_value()
-        ):
-            raise ValueError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
+    def _llm_key_required_for_provider(self) -> "ApiSettings":
+        required = {
+            "openai": ("OPENAI_API_KEY", self.openai_api_key),
+            "gemini": ("GEMINI_API_KEY", self.gemini_api_key),
+        }
+        if self.llm_provider in required:
+            name, key = required[self.llm_provider]
+            if not (key and key.get_secret_value()):
+                raise ValueError(f"{name} is required when LLM_PROVIDER={self.llm_provider}")
         return self
 
 

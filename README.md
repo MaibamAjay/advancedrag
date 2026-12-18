@@ -5,7 +5,7 @@ Postgres, OpenSearch (hybrid dense + sparse search) and Redis, behind one Nginx 
 The full spec is in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md); decisions taken while
 building are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
-> Status: milestone 3 (ingestion). A complete README arrives in milestone 5.
+> Status: milestone 4 (retrieval and chat). A complete README arrives in milestone 5.
 
 ## Quick start (dev)
 
@@ -13,7 +13,7 @@ Requirements: Docker with Compose 2.24+, [uv](https://docs.astral.sh/uv/), Node 
 On a Linux host also run `sudo sysctl -w vm.max_map_count=262144` (Docker Desktop already sets it).
 
 ```sh
-cp .env.example .env      # then set POSTGRES_PASSWORD, JWT_SECRET, OPENAI_API_KEY, LLM_MODEL
+cp .env.example .env      # then set POSTGRES_PASSWORD, JWT_SECRET, GEMINI_API_KEY (or OpenAI), LLM_MODEL
 docker compose up --build
 ```
 
@@ -32,13 +32,26 @@ First start downloads the embedding models and Docling's layout models (about 1.
 `model-cache` volume; later starts reuse them. `/api/health` returns 503 until the models are loaded.
 Supported uploads: PDF (with OCR for scanned pages), DOCX, PPTX, HTML, Markdown and text, up to 50 MB.
 
+Chat answers only from your own documents, streams the answer, and cites numbered sources that
+open the file at the cited page. Questions with no matching content get "not in your documents"
+without an LLM call (`MIN_DENSE_SIMILARITY`). LLM: `LLM_PROVIDER=gemini` with `GEMINI_API_KEY`
+(from https://aistudio.google.com/apikey) and e.g. `LLM_MODEL=gemini-3.5-flash-lite`, or `openai` with `OPENAI_API_KEY`.
+
 ## Compose files
 
 | File | Loaded | Purpose |
 | --- | --- | --- |
 | `docker-compose.yml` | always | Services, volumes, health checks shared by every environment |
-| `docker-compose.override.yml` | automatically in dev | Hot reload (bind mounts, polling); localhost ports for backend (8000), db (5433), OpenSearch (9200), Redis (6379) |
+| `docker-compose.override.yml` | automatically in dev | Whole service folders bind-mounted with hot reload (code edits never rebuild; dependency changes need only a restart); localhost ports for backend (8000), db (5433), OpenSearch (9200), Redis (6379) |
 | `docker-compose.prod.yml` | with `-f` | GHCR images, restart policies, resource limits, only port 80 published |
+
+## Dev workflow
+
+- Edit code or config: it reloads by itself (backend, worker and frontend).
+- Changed dependencies (`uv add ...` in `services/backend`, `npm install ...` in `services/frontend`):
+  `docker compose restart backend worker` or `docker compose restart frontend`.
+- Changed a Dockerfile: `docker compose up -d --build`.
+- Changed `deploy/nginx.conf`: `docker compose exec proxy nginx -s reload`.
 
 ## Daily commands
 

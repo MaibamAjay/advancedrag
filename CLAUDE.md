@@ -18,8 +18,8 @@ Build one milestone at a time. After each one, run its checks, commit, list what
 | 1 | Skeleton and infrastructure | Done (commit `2166d5d`) |
 | 2 | Database and auth (Alembic 001, password + Google/Microsoft SSO, middleware, login pages) | Done |
 | 3 | Ingestion (upload, storage, Celery task, Docling, chunking, dense + sparse encoders, OpenSearch index/alias/RRF pipeline) | Done |
-| 4 | Retrieval and chat (hybrid query, rerank hook, no-answer guard, generation with citations, SSE) | Next |
-| 5 | Tests, CI workflows, `eval/`, full README | To do |
+| 4 | Retrieval and chat (hybrid query, rerank hook, no-answer guard, generation with citations, SSE) | Done (Gemini) |
+| 5 | Tests, CI workflows, `eval/`, full README | Next |
 
 ## Architecture
 
@@ -41,12 +41,14 @@ The backend and worker are one uv project and one Dockerfile. They share the `up
 
 - `main.py`: app factory (`create_app(settings, oauth_transport=)`), lifespan builds clients, session factory and health probes; middleware; routers under `/api`
 - `config.py`: the **only** place that reads env vars. `CommonSettings` → `ApiSettings` (backend) / `WorkerSettings` (worker). Use `get_api_settings()` / `get_worker_settings()`. A missing value raises `ConfigError` naming the env var.
-- `api/`: routers (`health.py`, `auth.py`, `documents.py`) and `errors.py` (the one error body)
+- `api/`: routers (`health.py`, `auth.py`, `documents.py` incl. `/{id}/file`, `chat.py`) and `errors.py` (the one error body)
+- `clients/llm.py`: `LLMClient` protocol (`generate`, `stream`), `OpenAILLM` (Responses API), `ChatCompletionsLLM` (Gemini's OpenAI-compatible Chat Completions; non-JSON replies and empty streams raise `LLMError`), `FakeLLM` (cites every source), `make_llm`
 - `middleware.py`: request id (reuse or generate `X-Request-ID`), JSON access log, last-resort 500 handler. `logs.py`: JSON formatter + `request_id_var`
 - `auth/`: `passwords.py` (argon2), `tokens.py` (session JWT cookie), `deps.py` (`CurrentUser`, `OptionalUser`, `SettingsDep`), `rate_limit.py`, `oauth.py` (Authlib OIDC, claim rules), `linking.py` (SSO user resolution), `schemas.py`
 - `db/`: `models.py` (User, UserIdentity, Document), `engine.py`, `session.py` (`SessionDep`). Migrations: `migrations/versions/` (`001_initial.py`), config `alembic.ini`
 - `db/`, `auth/`, `rag/`, `clients/`, `search/`, `storage/`, `worker/`: see the spec's monorepo structure
 - `rag/`: `formats.py` (supported uploads, shared), `embeddings.py` (Dense/SparseEncoder protocols, local + fake, `to_token_weights`, `load_encoders`), and worker-only `parsing.py` (Docling converter) and `chunking.py` (`structural_chunks`, `split_to_fit`, `HfTokenCounter`/`ApproxTokenCounter`)
+- `rag/retrieval.py` (rewrite hook `NoopRewriter`, `build_hybrid_query` with owner filter on both sub-queries, `best_dense_similarity` for the no-answer guard, debug `subquery_ranks`), `rag/rerank.py` (`NoopReranker`, `reranked: false`), `rag/generation.py` (`INSTRUCTIONS`, `build_prompt`, `NO_ANSWER`, `citations_for`)
 - `search/`: `client.py` (async for API, sync for worker), `setup.py` (`ensure_search`: index `chunks_v1` + alias `chunks` + pipeline `hybrid-rrf`; `python -m app.search.setup`)
 - `storage/base.py`: `Storage` protocol + `LocalStorage` (the `uploads` volume); keys `{owner_id}/{document_id}{ext}`
 - `worker/`: `celery_app.py` (Celery instance `celery_app`, JSON logging, request id from message headers, resources loaded in `worker_process_init`), `tasks.py` (`ingest_document`, retries for transient errors only), `ingest.py` (the pipeline + `Resources`), `resources.py`, `queue.py` (`CeleryJobQueue`: the API enqueues by task name, never importing worker code)
@@ -109,7 +111,7 @@ Dev URLs:
 - CPU-heavy work, such as encoding, goes to a thread pool, never the event loop.
 
 **Providers**
-- `LLM_PROVIDER` (`openai` | `fake`) and `EMBEDDING_PROVIDER` (`local` | `fake`).
+- `LLM_PROVIDER` (`openai` | `gemini` | `fake`) and `EMBEDDING_PROVIDER` (`local` | `fake`). The user uses **Gemini** (`GEMINI_API_KEY`, `LLM_MODEL=gemini-3.5-flash-lite`).
 - Tests use `fake` and never call OpenAI or download models.
 
 **Security**
@@ -133,6 +135,9 @@ Dev URLs:
 
 ## Gotchas found so far
 
+- **Dev bind mounts, no rebuilds:** the override mounts all of `services/backend` and `services/frontend`. Code and config edits reload by themselves. After changing dependencies (`uv add`, `npm install <pkg>`), only restart: `docker compose restart backend worker` or `docker compose restart frontend` (they `uv sync` / `npm install` at start). Rebuild images only when a Dockerfile changes. The venv is `/opt/venv` in the image, not `/app/.venv`. After editing `deploy/nginx.conf`: `docker compose exec proxy nginx -s reload`.
+- **Local `uv add` / `uv remove` drop the `ingest` extra** from the host `.venv` (Docling disappears and chunking/ingest tests fail). Run `uv sync --extra ingest` afterwards.
+- **Git Bash path rewriting:** `docker compose exec ... /app/...` paths get turned into `C:/Program Files/Git/app/...`; prefix the command with `MSYS_NO_PATHCONV=1`.
 - **Windows bind mounts:** file events don't reach the containers. The dev override sets `WATCHFILES_FORCE_POLLING=true` (backend, worker) and `VITE_USE_POLLING=true` (frontend). Keep these, or hot reload breaks.
 - **Line endings:** `core.autocrlf` is on for this machine. `.gitattributes` forces LF. Keep it, because CRLF breaks the Makefile and files mounted into Linux containers.
 - **Docker build cache:** the uv cache mounts use `sharing=locked`. Without it, the parallel `api` and `worker` builds deadlock on the torch wheel lock and time out after 300 s.
@@ -147,7 +152,9 @@ Dev URLs:
 - **Docling needs fonts on Linux:** the worker image installs `fonts-urw-base35` + `fonts-liberation`. Without them, PDFs with non-embedded standard fonts lose headings and text in layout analysis. Keep them.
 - **OCR is RapidOCR on ONNX Runtime** (set explicitly in `make_converter`). The automatic choice picks the PyTorch backend, which fails to load its models.
 - **transformers 5** removed `build_inputs_with_special_tokens`; count specials with `len(tok.encode("", add_special_tokens=True))`.
+- **Production sizing (owner decision):** 1 uvicorn process and 1 worker container (one document at a time). Do not raise these without asking.
 - **Memory:** Docker Desktop has 7.5 GiB here. Backend ≈ 0.6 GiB (both encoders), worker ≈ 1 GiB idle and more while parsing, OpenSearch ≈ 1.8 GiB.
 - **Model cache:** the `model-cache` volume (≈1.2 GB: BGE, sparse encoder, Docling layout models) persists across restarts; `docker compose down -v` deletes it.
 - **Dev data from checks:** user `m3check@example.org` (password `m3 check password`) and `demo@example.org` exist in the dev db with sample documents.
-- **`.env`:** the local file exists with generated `POSTGRES_PASSWORD` and `JWT_SECRET`. `OPENAI_API_KEY` is a placeholder until the user fills it in, which is needed by milestone 4.
+- **No GitHub model API:** GitHub Models was retired (2026-07-30); `models.github.ai` only answers plain-text "OK" and the old Azure endpoint is gone. The `github` provider was tried and removed. Do not suggest GitHub tokens for the LLM.
+- **`.env`:** the local file exists with generated `POSTGRES_PASSWORD` and `JWT_SECRET`. The LLM key is the user's to fill in (`GEMINI_API_KEY`); never read, print or commit it.
