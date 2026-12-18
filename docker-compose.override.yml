@@ -1,0 +1,28 @@
+# Dev only: loaded automatically by `docker compose up`.
+# Source folders are bind-mounted for hot reload. File events from Windows/macOS
+# bind mounts do not reach Linux containers, so watchers poll instead.
+services:
+  frontend:
+    build: {target: dev}
+    environment:
+      VITE_USE_POLLING: "true"
+    volumes: ["./services/frontend/src:/app/src"]
+
+  backend:
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes: ["./services/backend/app:/app/app"]   # added to the base volumes
+    ports: ["8000:8000"]
+
+  worker:
+    command: watchfiles --filter python "celery -A app.worker.celery_app worker --concurrency=1 --loglevel=info" app
+    environment:
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes: ["./services/backend/app:/app/app"]
+
+  db:
+    ports: ["5432:5432"]
+
+  opensearch:
+    ports: ["127.0.0.1:9200:9200"]   # inspect the index from your laptop only

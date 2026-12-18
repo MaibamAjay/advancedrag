@@ -1,0 +1,61 @@
+[project]
+name = "rag-backend"
+version = "0.1.0"
+description = "Advanced RAG platform: FastAPI API and Celery ingestion worker"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic>=1.20.1",
+    "argon2-cffi>=25.1.0",
+    "authlib>=1.9.12",
+    "celery[redis]>=5.7.0",
+    "fastapi>=0.168.3",
+    "httpx>=0.29.0",
+    "itsdangerous>=2.2.0",
+    "openai>=3.73.0",
+    "opensearch-py[async]>=3.2.0",
+    "psycopg[binary]>=3.3.10",
+    "pydantic-settings>=2.16.4",
+    "pyjwt>=2.15.1",
+    "python-multipart>=0.0.36",
+    "redis>=8.2.1",
+    "sentence-transformers>=5",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "torch>=2.16.0",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[project.optional-dependencies]
+ingest = [
+    "docling>=2.159.1",
+    "torchvision>=0.29.2",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "SIM"]
+ignore = ["S101"]  # assert is fine in tests
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["slow: needs real models or Docling (deselect with -m 'not slow')"]

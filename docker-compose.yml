@@ -1,0 +1,107 @@
+# Base Compose file: shared by every environment.
+#   dev:  docker compose up                     (this file + docker-compose.override.yml)
+#   prod: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://rag:${POSTGRES_PASSWORD:?set in .env}@db:5432/rag
+  REDIS_URL: redis://redis:6379/0
+  OPENSEARCH_URL: http://opensearch:9200
+  OPENSEARCH_INDEX: chunks
+  OPENSEARCH_PIPELINE: hybrid-rrf
+  APP_ENV: ${APP_ENV:-development}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  STORAGE_DIR: /data/uploads
+  HF_HOME: /models
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local}
+
+x-app-volumes: &app-volumes
+  - uploads:/data/uploads
+  - model-cache:/models
+
+x-app-deps: &app-deps
+  db: {condition: service_healthy}
+  redis: {condition: service_healthy}
+  opensearch: {condition: service_healthy}
+
+services:
+  proxy:
+    image: nginx:1.30-alpine
+    ports: ["8080:80"]
+    volumes: ["./deploy/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    depends_on: [frontend, backend]
+
+  frontend:
+    build: {context: ./services/frontend, target: prod}
+
+  backend:
+    build: {context: ./services/backend, target: api}
+    environment:
+      <<: *app-env
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set in .env}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_MODEL: ${LLM_MODEL:?set in .env}
+      JWT_SECRET: ${JWT_SECRET:?set in .env}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
+      MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
+      MICROSOFT_TENANT: ${MICROSOFT_TENANT:-common}
+    volumes: *app-volumes
+    depends_on: *app-deps
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 10s
+      start_period: 180s
+      retries: 30
+
+  worker:
+    build: {context: ./services/backend, target: worker}
+    environment:
+      <<: *app-env
+      DOCLING_OCR: ${DOCLING_OCR:-true}
+    volumes: *app-volumes
+    depends_on: *app-deps
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: rag
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "rag"]
+      interval: 5s
+      retries: 20
+
+  opensearch:
+    image: opensearchproject/opensearch:${OPENSEARCH_VERSION:?pin a 3.x version in .env}
+    environment:
+      discovery.type: single-node
+      bootstrap.memory_lock: "true"
+      OPENSEARCH_JAVA_OPTS: ${OPENSEARCH_JAVA_OPTS:--Xms1g -Xmx1g}
+      DISABLE_SECURITY_PLUGIN: "true"        # private network only: no host port outside dev
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+    ulimits:
+      memlock: {soft: -1, hard: -1}
+      nofile: {soft: 65536, hard: 65536}
+    volumes: ["osdata:/usr/share/opensearch/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
+      interval: 10s
+      start_period: 60s
+      retries: 30
+
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  pgdata:
+  osdata:
+  model-cache:
+  uploads:

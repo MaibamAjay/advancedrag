@@ -1,0 +1,25 @@
+# Production only: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build
+# Images come from GHCR, tagged with the commit SHA. Set APP_ENV=production in .env.
+services:
+  proxy:    {ports: !override ["80:80"], restart: unless-stopped}
+  frontend: {image: "ghcr.io/${GH_OWNER}/rag-frontend:${TAG}", restart: unless-stopped}
+  backend:
+    image: "ghcr.io/${GH_OWNER}/rag-api:${TAG}"
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers
+    restart: unless-stopped
+    deploy:
+      resources: {limits: {memory: 4G}}     # each Uvicorn worker loads both encoders
+  worker:
+    image: "ghcr.io/${GH_OWNER}/rag-worker:${TAG}"
+    restart: unless-stopped
+    deploy:
+      replicas: 2
+      resources: {limits: {cpus: "2", memory: 8G}}   # Docling + encoders
+  opensearch:
+    environment:
+      OPENSEARCH_JAVA_OPTS: -Xms4g -Xmx4g      # about half the container's memory
+    restart: unless-stopped
+    deploy:
+      resources: {limits: {memory: 8G}}
+  db:       {restart: unless-stopped}
+  redis:    {restart: unless-stopped}
