@@ -1,0 +1,92 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Length 1015 >>
+stream
+BT
+/F2 20 Tf 1 0 0 1 60 734 Tm (Acme Robotics Employee Handbook) Tj
+/F2 14 Tf 1 0 0 1 60 682 Tm (1. Working hours) Tj
+/F1 10 Tf 1 0 0 1 60 650 Tm (Core working hours at Acme Robotics are from 10:00 to 15:00, Monday to Friday. Outside the core) Tj
+/F1 10 Tf 1 0 0 1 60 634 Tm (hours, employees choose when to start between 07:00 and 10:00.) Tj
+/F1 10 Tf 1 0 0 1 60 602 Tm (Overtime must be approved in advance by the team lead and is compensated with time off within) Tj
+/F1 10 Tf 1 0 0 1 60 586 Tm (the following three months.) Tj
+/F2 14 Tf 1 0 0 1 60 534 Tm (2. Annual leave) Tj
+/F1 10 Tf 1 0 0 1 60 502 Tm (Every full-time employee receives 28 days of paid annual leave per calendar year. Part-time) Tj
+/F1 10 Tf 1 0 0 1 60 486 Tm (employees receive leave in proportion to their working days.) Tj
+/F1 10 Tf 1 0 0 1 60 454 Tm (Leave of more than five consecutive days must be requested in the HR portal at least three) Tj
+/F1 10 Tf 1 0 0 1 60 438 Tm (weeks in advance.) Tj
+/F1 9 Tf 1 0 0 1 290 40 Tm (Page 1) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 883 >>
+stream
+BT
+/F2 14 Tf 1 0 0 1 60 724 Tm (3. Travel expenses) Tj
+/F1 10 Tf 1 0 0 1 60 692 Tm (Business travel must be booked through the corporate travel desk. Receipts are submitted in the) Tj
+/F1 10 Tf 1 0 0 1 60 676 Tm (expense tool within 30 days after the trip.) Tj
+/F1 10 Tf 1 0 0 1 60 644 Tm (The daily meal allowance is 45 EUR for domestic trips and 70 EUR for trips abroad. Taxis are) Tj
+/F1 10 Tf 1 0 0 1 60 628 Tm (reimbursed only when no public transport is available.) Tj
+/F2 14 Tf 1 0 0 1 60 576 Tm (4. Equipment) Tj
+/F1 10 Tf 1 0 0 1 60 544 Tm (Each employee receives a laptop, a monitor and a headset on their first day. Laptops are) Tj
+/F1 10 Tf 1 0 0 1 60 528 Tm (replaced every 36 months, or earlier if they fail.) Tj
+/F1 10 Tf 1 0 0 1 60 496 Tm (Lost or stolen equipment must be reported to the IT service desk on the same day.) Tj
+/F1 9 Tf 1 0 0 1 290 40 Tm (Page 2) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Length 730 >>
+stream
+BT
+/F2 14 Tf 1 0 0 1 60 724 Tm (5. Information security) Tj
+/F1 10 Tf 1 0 0 1 60 692 Tm (Passwords must be at least 14 characters long, and multi-factor authentication is mandatory for) Tj
+/F1 10 Tf 1 0 0 1 60 676 Tm (every company account.) Tj
+/F1 10 Tf 1 0 0 1 60 644 Tm (Security incidents, including phishing emails that were clicked, must be reported to the) Tj
+/F1 10 Tf 1 0 0 1 60 628 Tm (security team within one hour.) Tj
+/F2 14 Tf 1 0 0 1 60 576 Tm (6. Parental leave) Tj
+/F1 10 Tf 1 0 0 1 60 544 Tm (Parents receive 16 weeks of fully paid parental leave, which can be taken within the first two) Tj
+/F1 10 Tf 1 0 0 1 60 528 Tm (years after the birth or adoption of a child.) Tj
+/F1 9 Tf 1 0 0 1 290 40 Tm (Page 3) Tj
+ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 9 0 R >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000128 00000 n 
+0000000198 00000 n 
+0000000273 00000 n 
+0000001340 00000 n 
+0000001476 00000 n 
+0000002410 00000 n 
+0000002546 00000 n 
+0000003327 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+3464
+%%EOF

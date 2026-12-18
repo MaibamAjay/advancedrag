@@ -45,9 +45,17 @@ export default function Documents() {
 
   // Poll every 3 s while anything is still queued or processing.
   const busy = documents?.some((d) => d.status === "queued" || d.status === "processing") ?? false;
+  // Initial load: state is set in the promise callback, not synchronously in the effect.
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let active = true;
+    api
+      .listDocuments()
+      .then((r) => active && setDocuments(r.documents))
+      .catch(() => active && setDocuments([]));
+    return () => {
+      active = false;
+    };
+  }, []);
   useEffect(() => {
     if (!busy && uploading === 0) return;
     const timer = window.setInterval(() => void refresh(), POLL_MS);

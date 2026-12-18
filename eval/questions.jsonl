@@ -1,0 +1,5 @@
+{"question": "How many days of paid annual leave do full-time employees get?", "expected_document": "sample.pdf", "expected_page": 1, "notes": "28 days per calendar year; part-time in proportion"}
+{"question": "What are the core working hours?", "expected_document": "sample.pdf", "expected_page": 1, "notes": "10:00 to 15:00, Monday to Friday; start between 07:00 and 10:00"}
+{"question": "What is the meal allowance for business trips abroad?", "expected_document": "sample.pdf", "expected_page": 2, "notes": "70 EUR per day abroad (45 EUR domestic)"}
+{"question": "How often are employee laptops replaced?", "expected_document": "sample.pdf", "expected_page": 2, "notes": "every 36 months, or earlier if they fail"}
+{"question": "How quickly must a security incident be reported?", "expected_document": "sample.pdf", "expected_page": 3, "notes": "within one hour, to the security team"}

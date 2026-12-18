@@ -10,7 +10,7 @@ interface Turn {
 }
 
 /** Turn "[2]" markers into links to the matching citation. */
-function renderAnswer(text: string, turnId: number, citations: Citation[]): ReactNode[] {
+export function renderAnswer(text: string, turnId: number, citations: Citation[]): ReactNode[] {
   const known = new Set(citations.map((c) => c.number));
   return text.split(/(\[\d+\])/g).map((part, i) => {
     const match = /^\[(\d+)\]$/.exec(part);
@@ -25,7 +25,7 @@ function renderAnswer(text: string, turnId: number, citations: Citation[]): Reac
   });
 }
 
-function Citations({ turnId, citations }: { turnId: number; citations: Citation[] }) {
+export function Citations({ turnId, citations }: { turnId: number; citations: Citation[] }) {
   if (citations.length === 0) return null;
   return (
     <ol className="citations">

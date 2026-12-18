@@ -1,0 +1,74 @@
+# End to end on pull requests: the whole stack with fake providers, one real upload and question.
+name: e2e
+
+on:
+  pull_request:
+    paths:
+      - "services/**"
+      - "deploy/**"
+      - "eval/**"
+      - "docker-compose.yml"
+      - ".github/ci/**"
+      - ".github/workflows/e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  COMPOSE: docker compose -f docker-compose.yml -f .github/ci/docker-compose.e2e.yml
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: OpenSearch needs vm.max_map_count
+        run: sudo sysctl -w vm.max_map_count=262144
+
+      - name: CI .env (fake embedding and LLM providers, generated secrets)
+        run: |
+          cp .env.example .env
+          set_env() { sed -i "s|^$1=.*|$1=$2|" .env; grep -q "^$1=" .env || echo "$1=$2" >> .env; }
+          set_env POSTGRES_PASSWORD "$(openssl rand -hex 16)"
+          set_env JWT_SECRET "$(openssl rand -hex 32)"
+          set_env LLM_PROVIDER fake
+          set_env LLM_MODEL fake
+          set_env EMBEDDING_PROVIDER fake
+          # Hash-based fake vectors are far less similar than real embeddings.
+          set_env MIN_DENSE_SIMILARITY 0.1
+
+      # Docling's layout models (a few hundred MB) are downloaded on the first PDF.
+      - name: Cache Docling models
+        uses: actions/cache@v6
+        with:
+          path: .ci-models
+          key: docling-models-${{ hashFiles('services/backend/uv.lock') }}
+      - name: Model folder writable by the container user
+        run: mkdir -p .ci-models && chmod 777 .ci-models
+
+      - name: Build and start the stack
+        run: $COMPOSE up -d --build --wait --wait-timeout 600
+      - name: Migrate the database
+        run: $COMPOSE run --rm backend alembic upgrade head
+
+      - name: End-to-end check
+        run: python3 eval/e2e.py --base-url http://localhost:8080 --timeout 900
+
+      - name: Logs on failure
+        if: failure()
+        run: $COMPOSE logs --no-color > compose-logs.txt
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: compose-logs
+          path: compose-logs.txt
+      - name: Stop the stack
+        if: always()
+        run: $COMPOSE down -v

@@ -29,3 +29,8 @@ uploads/
 .DS_Store
 Thumbs.db
 *.log
+
+# CI caches
+.ci-models/
+.hf-cache/
+compose-logs.txt

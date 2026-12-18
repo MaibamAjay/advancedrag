@@ -19,7 +19,7 @@ Build one milestone at a time. After each one, run its checks, commit, list what
 | 2 | Database and auth (Alembic 001, password + Google/Microsoft SSO, middleware, login pages) | Done |
 | 3 | Ingestion (upload, storage, Celery task, Docling, chunking, dense + sparse encoders, OpenSearch index/alias/RRF pipeline) | Done |
 | 4 | Retrieval and chat (hybrid query, rerank hook, no-answer guard, generation with citations, SSE) | Done (Gemini) |
-| 5 | Tests, CI workflows, `eval/`, full README | Next |
+| 5 | Tests, CI workflows, `eval/`, full README | Done |
 
 ## Architecture
 
@@ -75,9 +75,18 @@ uv run alembic revision -m "..."          # new migration (DATABASE_URL must be 
 
 # Frontend (run inside services/frontend)
 npm ci
+npm run lint                              # oxlint (typescript-eslint does not support TypeScript 7)
 npm run typecheck
+npm test                                  # Vitest + Testing Library (jsdom)
 npm run build
+
+# Evaluation and end to end (against the running stack; standard library only)
+python eval/run_eval.py                   # hit rate @5 and latency (calls the real LLM 5 times)
+python eval/e2e.py                        # upload -> ready -> cited answer
+uvx --from actionlint-py actionlint .github/workflows/*.yml   # lint CI workflows
 ```
+
+CI (`.github/workflows/`): `backend.yml`, `frontend.yml`, `e2e.yml` (PRs; base Compose + `.github/ci/docker-compose.e2e.yml`, fake providers, Docling models cached in `.ci-models/`), `slow-tests.yml` (weekly). Images go to `ghcr.io/<owner lowercase>/rag-*:<sha>` on `main` only. No GitHub remote exists yet: workflows were checked with actionlint and by running the e2e flow locally, not on GitHub.
 
 - Search index: `make search-init` (`docker compose run --rm backend python -m app.search.setup`); the backend also does it at startup.
 
@@ -155,6 +164,7 @@ Dev URLs:
 - **Production sizing (owner decision):** 1 uvicorn process and 1 worker container (one document at a time). Do not raise these without asking.
 - **Memory:** Docker Desktop has 7.5 GiB here. Backend ≈ 0.6 GiB (both encoders), worker ≈ 1 GiB idle and more while parsing, OpenSearch ≈ 1.8 GiB.
 - **Model cache:** the `model-cache` volume (≈1.2 GB: BGE, sparse encoder, Docling layout models) persists across restarts; `docker compose down -v` deletes it.
+- **Running a CI-style e2e locally:** stop the dev stack first (memory), use `docker compose -p rag-e2e --env-file <ci.env> -f docker-compose.yml -f .github/ci/docker-compose.e2e.yml`, never overwrite the user's `.env`, then `down -v --rmi local` and `docker compose start`.
 - **Dev data from checks:** user `m3check@example.org` (password `m3 check password`) and `demo@example.org` exist in the dev db with sample documents.
 - **No GitHub model API:** GitHub Models was retired (2026-07-30); `models.github.ai` only answers plain-text "OK" and the old Azure endpoint is gone. The `github` provider was tried and removed. Do not suggest GitHub tokens for the LLM.
 - **`.env`:** the local file exists with generated `POSTGRES_PASSWORD` and `JWT_SECRET`. The LLM key is the user's to fill in (`GEMINI_API_KEY`); never read, print or commit it.

@@ -1,0 +1,13 @@
+# CI end-to-end override (with docker-compose.yml only; not the dev override).
+# Models go to a host folder so actions/cache can keep Docling's layout models between runs.
+services:
+  proxy:
+    ports: !override ["${E2E_PORT:-8080}:80"]
+  backend:
+    volumes:
+      - uploads:/data/uploads
+      - ${E2E_MODEL_DIR:-./.ci-models}:/models
+  worker:
+    volumes:
+      - uploads:/data/uploads
+      - ${E2E_MODEL_DIR:-./.ci-models}:/models

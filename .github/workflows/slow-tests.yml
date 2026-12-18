@@ -1,0 +1,36 @@
+# Slow tests: real Docling models, the real BGE tokenizer and OCR. Weekly and on demand.
+name: slow-tests
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"   # Mondays 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  slow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: services/backend
+    env:
+      HF_HOME: ${{ github.workspace }}/.hf-cache
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fonts for PDF rendering (same as the worker image)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-urw-base35 fonts-liberation
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.14.0"
+          enable-cache: true
+          cache-dependency-glob: services/backend/uv.lock
+      - uses: actions/cache@v6
+        with:
+          path: .hf-cache
+          key: hf-models-${{ hashFiles('services/backend/uv.lock') }}
+      - run: uv sync --locked --extra ingest
+      - name: Slow tests (no services needed)
+        run: uv run pytest -m slow

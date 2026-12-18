@@ -1,59 +1,334 @@
 # RAG platform
 
-Advanced RAG platform base: React frontend, FastAPI backend, Celery ingestion worker,
-Postgres, OpenSearch (hybrid dense + sparse search) and Redis, behind one Nginx proxy.
-The full spec is in [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md); decisions taken while
-building are in [docs/DECISIONS.md](docs/DECISIONS.md).
+Upload your documents, ask questions, and get answers that cite the exact file and page.
 
-> Status: milestone 4 (retrieval and chat). A complete README arrives in milestone 5.
+This repository is the base of an advanced RAG (retrieval-augmented generation) platform.
+One `docker compose up` starts seven containers. They cover sign-in (email/password,
+Google, Microsoft), document ingestion with Docling, hybrid dense + sparse search in
+OpenSearch, and streamed answers with numbered citations.
 
-## Quick start (dev)
+- Specification: [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md)
+- Decisions taken while building, with reasons: [docs/DECISIONS.md](docs/DECISIONS.md)
 
-Requirements: Docker with Compose 2.24+, [uv](https://docs.astral.sh/uv/), Node 22+.
-On a Linux host also run `sudo sysctl -w vm.max_map_count=262144` (Docker Desktop already sets it).
+## Contents
+
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Quick start (development)](#quick-start-development)
+- [Configuration](#configuration)
+- [Development workflow](#development-workflow)
+- [Daily commands](#daily-commands)
+- [The three Compose files](#the-three-compose-files)
+- [Testing](#testing)
+- [Evaluation](#evaluation)
+- [Continuous integration](#continuous-integration)
+- [Deploying to production](#deploying-to-production)
+- [Troubleshooting](#troubleshooting)
+- [Repository layout](#repository-layout)
+
+## How it works
+
+Only the proxy is reachable from the browser. Every other service sits on the private
+Compose network.
+
+| Service | What it does |
+| --- | --- |
+| `proxy` (Nginx) | Single entry point: `/api/` goes to the backend, everything else to the frontend |
+| `frontend` (React + Vite) | Sign-in, documents (upload, live status), chat with citations |
+| `backend` (FastAPI) | Auth, uploads, query encoding, hybrid search, answer generation (SSE streaming) |
+| `worker` (Celery) | Ingestion: Docling parsing (with OCR), chunking, dense + sparse embedding, indexing |
+| `db` (Postgres 16) | Users, SSO identities, documents and their processing status |
+| `opensearch` (3.x) | Chunks with dense vectors (`knn_vector`) and sparse token weights (`rank_features`); hybrid query fused with RRF |
+| `redis` (7) | Job queue for the worker; login rate limits |
+
+**Ingestion.** An upload is saved to the `uploads` volume and queued. The worker then:
+1. converts the file with Docling (PDF with layout, tables and OCR; DOCX, PPTX, HTML,
+   Markdown, text);
+2. builds structure-aware chunks (one section, list or table each) and splits them to at
+   most 512 tokens;
+3. embeds each chunk with `BAAI/bge-base-en-v1.5` (dense) and the OpenSearch neural sparse
+   model, then indexes it.
+
+**Questions.** The question is encoded with both models, and one OpenSearch `hybrid` query
+fuses the dense and sparse results with RRF, always filtered to the asking user's own
+chunks. The top 6 chunks go to the LLM as numbered sources. The answer streams back with
+`[n]` citations that open the source file at the cited page. If nothing in your documents
+matches, you get "not in your documents" without an LLM call.
+
+## Requirements
+
+- Docker with Compose **2.24 or newer** (Docker Desktop on Windows/macOS is fine)
+- About **8 GB of memory** for Docker. The stack uses about 4–5 GB once the models are
+  loaded.
+- About **15 GB of disk**: images about 8 GB, models about 1.2 GB, plus your data.
+- For local tests and tools: [uv](https://docs.astral.sh/uv/), Node 22+, Python 3.11+
+- Linux hosts only: `sudo sysctl -w vm.max_map_count=262144` (persist it in
+  `/etc/sysctl.conf`), or OpenSearch will not start. Docker Desktop already sets it.
+- An LLM key: **Gemini** (free tier at https://aistudio.google.com/apikey) or OpenAI
+
+## Quick start (development)
 
 ```sh
-cp .env.example .env      # then set POSTGRES_PASSWORD, JWT_SECRET, GEMINI_API_KEY (or OpenAI), LLM_MODEL
-docker compose up --build
+cp .env.example .env
 ```
 
-- App: http://localhost:8080
-- Health: http://localhost:8080/api/health
-- API docs (dev only): http://localhost:8080/api/docs
+Fill in `.env`:
 
-First run, create the tables: `docker compose run --rm backend alembic upgrade head` (`make migrate`).
+| Variable | Value |
+| --- | --- |
+| `POSTGRES_PASSWORD` | Any strong password |
+| `JWT_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `GEMINI_API_KEY` | Your Gemini key (`LLM_PROVIDER=gemini` and `LLM_MODEL=gemini-3.5-flash-lite` are already set) |
 
-SSO (optional): set `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` and/or `MICROSOFT_CLIENT_ID`/`MICROSOFT_CLIENT_SECRET`
-in `.env`, and register these redirect URIs with the provider:
-`http://localhost:8080/api/auth/oauth/google/callback`, `http://localhost:8080/api/auth/oauth/microsoft/callback`.
-Providers without credentials are hidden on the login page.
+Then:
 
-First start downloads the embedding models and Docling's layout models (about 1.2 GB) into the
-`model-cache` volume; later starts reuse them. `/api/health` returns 503 until the models are loaded.
-Supported uploads: PDF (with OCR for scanned pages), DOCX, PPTX, HTML, Markdown and text, up to 50 MB.
+```sh
+docker compose up -d --build                             # first build takes a while (torch, Docling)
+docker compose run --rm backend alembic upgrade head     # create the tables (once, and after new migrations)
+```
 
-Chat answers only from your own documents, streams the answer, and cites numbered sources that
-open the file at the cited page. Questions with no matching content get "not in your documents"
-without an LLM call (`MIN_DENSE_SIMILARITY`). LLM: `LLM_PROVIDER=gemini` with `GEMINI_API_KEY`
-(from https://aistudio.google.com/apikey) and e.g. `LLM_MODEL=gemini-3.5-flash-lite`, or `openai` with `OPENAI_API_KEY`.
+Open **http://localhost:8080**. Create an account, upload a PDF on the **Documents** tab,
+wait for **Ready**, then ask about it on the **Chat** tab.
 
-## Compose files
+On first start the backend and worker download the embedding models and Docling's layout
+models (about 1.2 GB) into the `model-cache` volume. Until the models are loaded,
+`/api/health` returns 503; later starts reuse the cache.
 
-| File | Loaded | Purpose |
-| --- | --- | --- |
-| `docker-compose.yml` | always | Services, volumes, health checks shared by every environment |
-| `docker-compose.override.yml` | automatically in dev | Whole service folders bind-mounted with hot reload (code edits never rebuild; dependency changes need only a restart); localhost ports for backend (8000), db (5433), OpenSearch (9200), Redis (6379) |
-| `docker-compose.prod.yml` | with `-f` | GHCR images, restart policies, resource limits, only port 80 published |
+Useful URLs in development:
 
-## Dev workflow
+| URL | What |
+| --- | --- |
+| http://localhost:8080 | The app (through the proxy) |
+| http://localhost:8080/api/health | Readiness: db, redis, opensearch, search index, models |
+| http://localhost:8080/api/docs | API docs (development only) |
+| `127.0.0.1:5433` | Postgres (user `rag`, db `rag`). Port 5433, because a native Postgres often owns 5432. |
+| http://localhost:9200 | OpenSearch (localhost only) |
 
-- Edit code or config: it reloads by itself (backend, worker and frontend).
-- Changed dependencies (`uv add ...` in `services/backend`, `npm install ...` in `services/frontend`):
-  `docker compose restart backend worker` or `docker compose restart frontend`.
-- Changed a Dockerfile: `docker compose up -d --build`.
-- Changed `deploy/nginx.conf`: `docker compose exec proxy nginx -s reload`.
+### Optional: Google and Microsoft sign-in
+
+Set `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` and/or `MICROSOFT_CLIENT_ID` /
+`MICROSOFT_CLIENT_SECRET` in `.env`, and register these redirect URIs with each provider:
+
+```
+http://localhost:8080/api/auth/oauth/google/callback
+http://localhost:8080/api/auth/oauth/microsoft/callback
+```
+
+For Google, create a **Web application** client in Google Cloud Console → Google Auth
+Platform → Clients. While the app is in "Testing", add your test users under Audience.
+Providers without credentials are hidden on the login page. Accounts are never linked by
+email: to add Google to an existing password account, sign in with the password and use
+**Link Google account** on the Account tab.
+
+## Configuration
+
+All configuration is environment variables in `.env`, documented one by one in
+[.env.example](.env.example). The app reads them through one settings class
+(`services/backend/app/config.py`). A missing required value stops the service at startup
+and names the variable. The most important ones:
+
+| Variable | Purpose |
+| --- | --- |
+| `LLM_PROVIDER`, `LLM_MODEL` | `gemini` (`GEMINI_API_KEY`), `openai` (`OPENAI_API_KEY`) or `fake` (tests) |
+| `APP_ENV` | `development` or `production` (Secure cookies, no `/api/docs`) |
+| `PUBLIC_BASE_URL` | The public URL; SSO redirect URIs are built from it |
+| `EMBEDDING_PROVIDER` | `local` (real models) or `fake` (tests, CI) |
+| `DOCLING_OCR` | OCR for scanned PDF pages (slower on CPU) |
+| `CHUNK_MAX_TOKENS`, `CHUNK_OVERLAP_TOKENS` | Chunk size limit (512) and overlap (0) |
+| `CANDIDATES_PER_QUERY`, `RRF_K`, `CONTEXT_TOP_K` | Retrieval: candidates per sub-query (30), RRF constant (60), chunks sent to the LLM (6) |
+| `MIN_DENSE_SIMILARITY` | No-answer guard: below this cosine similarity, answer "not in your documents" (0.45) |
+| `MAX_UPLOAD_MB`, `MAX_PAGES` | Upload limits (50 MB, 500 pages) |
+
+Changing an embedding model needs a new search index (`chunks_v2`), a reindex, and an
+alias switch. The backend refuses to start if `DENSE_DIM` does not match the index.
+
+## Development workflow
+
+The development override bind-mounts the whole `services/backend` and `services/frontend`
+folders, so **code changes never need an image rebuild**:
+
+| You change… | What to do |
+| --- | --- |
+| Python or TypeScript code, config files | Nothing: uvicorn, the Celery worker and Vite reload by themselves |
+| Python dependencies (`uv add …` in `services/backend`) | `docker compose restart backend worker` |
+| npm dependencies (`npm install …` in `services/frontend`) | `docker compose restart frontend` |
+| A Dockerfile | `docker compose up -d --build` |
+| `deploy/nginx.conf` | `docker compose exec proxy nginx -s reload` |
+| A database model | `cd services/backend && uv run alembic revision -m "…"`, edit it, then migrate |
+
+The containers keep their own installed packages (`/opt/venv`, a `node_modules` volume), so
+your host's `.venv` and `node_modules` never mix with the Linux ones. After a local
+`uv add` or `uv remove`, run `uv sync --extra ingest` so Docling stays installed for the
+tests.
 
 ## Daily commands
 
-`make up`, `make down`, `make logs s=backend`, `make test`, `make lint`, `make migrate`,
-`make reset-db`. Without `make` (e.g. on Windows), run the matching line from the `Makefile`.
+`make` shortcuts are listed first. Without `make` (for example on Windows), run the command
+next to each one.
+
+| `make …` | Command | What |
+| --- | --- | --- |
+| `up` | `docker compose up --build` | Start everything (development) |
+| `down` | `docker compose down` | Stop (keeps data) |
+| `logs s=backend` | `docker compose logs -f backend` | Follow one service's logs (JSON lines with request ids) |
+| `migrate` | `docker compose run --rm backend alembic upgrade head` | Apply database migrations |
+| `search-init` | `docker compose run --rm backend python -m app.search.setup` | Create the search index, alias and pipeline (the backend also does this at startup) |
+| `test` | see [Testing](#testing) | Backend tests + frontend lint, type check, tests |
+| `lint` | `uv run ruff check .` / `npm run lint` | Lint backend, eval scripts and frontend |
+| `eval` | `python eval/run_eval.py` | Retrieval hit rate and latency |
+| `e2e` | `python eval/e2e.py` | Upload → ready → cited answer, against the running stack |
+| `reset-db` | `docker compose down -v` | **Deletes all volumes** (db, index, uploads, models); asks first |
+
+## The three Compose files
+
+| File | Loaded | Contains |
+| --- | --- | --- |
+| `docker-compose.yml` | Always | All seven services, volumes, health checks, the environment each service gets. Only the proxy publishes a port (8080). |
+| `docker-compose.override.yml` | Automatically by `docker compose up` (development) | Bind mounts and hot reload, dependency sync at start, and localhost-only ports for the backend (8000), Postgres (5433), OpenSearch (9200) and Redis (6379). |
+| `docker-compose.prod.yml` | Only with `-f` (production) | Images from GHCR tagged with a commit SHA, restart policies, resource limits, the proxy on port 80, and production sizing: 1 API process and 1 worker container. |
+
+```sh
+docker compose up -d                                                         # development
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build   # production
+```
+
+`.github/ci/docker-compose.e2e.yml` is a small CI-only override used by the end-to-end
+workflow.
+
+## Testing
+
+Start the development stack first: backend tests use the real Postgres, Redis and
+OpenSearch. They create a `rag_test` database and test-only search indexes and never touch
+your data. Tests never call an LLM or download models: they use fake encoders and a fake LLM.
+
+```sh
+cd services/backend
+uv sync --locked --extra ingest
+uv run ruff check . && uv run ruff format --check .
+uv run pytest              # about 110 tests, about 1–2 minutes
+uv run pytest -m slow      # real Docling, BGE tokenizer and OCR (downloads models once)
+
+cd ../frontend
+npm ci
+npm run lint && npm run typecheck && npm test
+```
+
+| Suite | Covers |
+| --- | --- |
+| Backend unit | Settings, sparse token maps, hybrid query building (owner filter on both sub-queries), prompts and citations, chunk splitting at every level, worker retry rules |
+| Backend API | Register/login/logout, sessions, rate limits, request ids, uploads (202/409/413/415), ownership (404 for other users' documents), chat (answers, streaming, no-answer, debug ranks) |
+| Backend SSO | A fake OpenID provider: valid sign-in, bad state, wrong audience, expired token, wrong nonce, bad signature, Microsoft tenant rules, every linking rule |
+| Backend search and ingest | Index/alias/RRF setup, a user only retrieves their own chunks, Docling conversion, re-ingestion without duplicates, corrupt files |
+| Frontend (Vitest) | The API client always sends the session cookie; documents list statuses; citations show file and pages |
+| End to end | `eval/e2e.py` against a full stack |
+
+## Evaluation
+
+`eval/` holds a small retrieval benchmark that runs against a running stack:
+
+| File | What it is |
+| --- | --- |
+| `sample.pdf` | A 3-page employee handbook (regenerate with `python eval/make_sample.py`) |
+| `distractor.md` | A second document with overlapping vocabulary, so a "hit" means something |
+| `questions.jsonl` | 5 questions, each with the expected document, page, and answer notes |
+
+```sh
+python eval/run_eval.py               # options: --base-url, --email, --password, --k
+```
+
+It signs in as an eval user, uploads both documents once, and asks every question. A
+question is a **hit** when one of the top 5 retrieved chunks comes from the expected
+document and covers the expected page. It prints each answer, the **hit rate @5**, and the
+**average latency** (end to end, and retrieval only). Standard library only: no install
+needed. Example result with Gemini: hit rate 5/5, about 3.7 s average latency, of which
+retrieval is about 0.14 s.
+
+## Continuous integration
+
+Four GitHub Actions workflows live in `.github/workflows/`:
+
+| Workflow | Runs on | Does |
+| --- | --- | --- |
+| `backend.yml` | Changes under `services/backend/` | uv (locked, cached), ruff, pytest against Postgres, Redis and OpenSearch service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
+| `frontend.yml` | Changes under `services/frontend/` | `npm ci`, lint (oxlint), type check, Vitest. On `main`: builds and pushes `rag-frontend`. |
+| `e2e.yml` | Pull requests touching services, deploy, eval or Compose | Full stack with fake providers, real Docling on `eval/sample.pdf` (models cached between runs), `eval/e2e.py`. Logs are attached on failure. |
+| `slow-tests.yml` | Mondays and on demand | `pytest -m slow`: real Docling models, tokenizer, OCR |
+
+Pull requests run checks only. Images are pushed only after a merge to `main`, to
+`ghcr.io/<owner>/rag-{api,worker,frontend}:<commit-sha>`, never `latest`. Check the workflow
+files locally with `make lint-workflows`.
+
+## Deploying to production
+
+Production runs the same images that CI built and pushed to GHCR.
+
+1. **Prepare a server.** Install Docker and Compose 2.24+. Set `vm.max_map_count=262144`
+   permanently. Give it at least 16 GB of memory; the production file allows OpenSearch
+   8 GB and the worker 8 GB.
+2. **Copy the files** the stack needs: `docker-compose.yml`, `docker-compose.prod.yml`,
+   `deploy/nginx.conf`, and a production `.env`.
+3. **Log in to GHCR** if the packages are private:
+   `echo $TOKEN | docker login ghcr.io -u <user> --password-stdin`, using a token with
+   `read:packages`.
+4. **Write the production `.env`.** Start from `.env.example` and set:
+   - `APP_ENV=production` (Secure cookies, no API docs)
+   - `PUBLIC_BASE_URL=https://your.domain`
+   - new, strong `POSTGRES_PASSWORD` and `JWT_SECRET`
+   - your LLM key
+   - `GH_OWNER` (your GitHub user or organization, lowercase) and `TAG` (the commit SHA to
+     deploy)
+5. **Migrate, then start:**
+   ```sh
+   P="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+   $P pull
+   $P run --rm backend alembic upgrade head
+   $P up -d --no-build
+   ```
+   Only port 80 is published. The backend creates the search index on first start and
+   downloads the models into `model-cache`. Watch `/api/health` until it reports `ok`.
+6. **Put HTTPS in front.** The proxy speaks plain HTTP on port 80. Terminate TLS in front of
+   it, with a cloud load balancer or a reverse proxy such as Caddy or Traefik, and
+   forward to port 80. Production cookies are `Secure`, so sign-in only works over HTTPS.
+   Add rate limiting at this edge as well.
+7. **SSO:** register `https://your.domain/api/auth/oauth/{google,microsoft}/callback` with
+   each provider. For Google, publish the app (Audience) so any user can sign in.
+8. **Update** to a new version: set `TAG` to the new commit SHA, then repeat step 5.
+   Migrations run before the new containers start.
+9. **Back up** the `pgdata` volume (`pg_dump`) and the `uploads` volume. The OpenSearch
+   index can be rebuilt by re-ingesting the uploads. `model-cache` is downloaded again
+   automatically.
+
+Sizing: production runs **1 API process** (it serves many requests at once; each extra
+process holds another copy of the encoders, about 0.6 GB) and **1 worker container**
+(one document at a time; scale with `replicas`).
+
+Before using the Gemini **free tier** with real documents, note that Google may use free-tier
+requests to improve its products. Use a paid key for confidential content.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `/api/health` is 503 for a while after start | The models are still loading or downloading. The `models` check turns `ok` when done. |
+| OpenSearch exits at start on Linux | Set `vm.max_map_count=262144` (see Requirements). |
+| Port 5432 already in use | Development already uses 5433 for Postgres. Another service may own 8080: change the proxy port in `docker-compose.yml`. |
+| Hot reload does nothing on Windows/macOS | File events do not cross bind mounts; the override enables polling. Keep `WATCHFILES_FORCE_POLLING` and `VITE_USE_POLLING`. |
+| Chat says "The language model is unavailable" | Check `LLM_PROVIDER`, `LLM_MODEL` and the key in `.env`, then run `docker compose up -d backend`. The backend log has the reason with the request id. |
+| A PDF ends as "failed" | The message says why (damaged, password-protected, too many pages). Scanned PDFs need `DOCLING_OCR=true`. |
+| Docker build fails waiting for a lock | Builds share the uv cache with `sharing=locked`. Keep that in the Dockerfile. |
+| Files show CRLF changes | `.gitattributes` forces LF; keep it. CRLF breaks the Makefile and files mounted into containers. |
+
+## Repository layout
+
+```
+services/backend/      FastAPI API and Celery worker (one uv project, one Dockerfile)
+  app/                 api, auth, db, rag (parsing, chunking, embeddings, retrieval, rerank, generation),
+                       clients (LLM), search, storage, worker
+  migrations/          Alembic
+  tests/               pytest (fixtures, fake OIDC provider)
+services/frontend/     React + TypeScript + Vite (Vitest tests next to the code)
+deploy/nginx.conf      The proxy
+eval/                  Sample data, evaluation and end-to-end scripts
+.github/               CI workflows and the CI Compose override
+docs/                  Specification and decisions
+```

@@ -1,5 +1,5 @@
 # Shortcuts for daily commands. On Windows without `make`, run the command lines directly.
-.PHONY: up down build logs ps migrate search-init test test-backend test-frontend lint format reset-db config-prod
+.PHONY: up down build logs ps migrate search-init test test-backend test-frontend test-slow eval e2e lint lint-workflows format reset-db config-prod
 
 up:
 	docker compose up --build
@@ -26,15 +26,32 @@ search-init:
 
 test: test-backend test-frontend
 
+# Needs the dev stack running (Postgres, Redis, OpenSearch). Slow tests are excluded.
 test-backend:
 	cd services/backend && uv run pytest
 
 test-frontend:
-	cd services/frontend && npm run typecheck
+	cd services/frontend && npm run lint && npm run typecheck && npm test
+
+# Real Docling models, BGE tokenizer and OCR (downloads models on first run).
+test-slow:
+	cd services/backend && uv run pytest -m slow
+
+# Retrieval hit rate @5 and latency against the running stack (uses the real LLM).
+eval:
+	python eval/run_eval.py
+
+# Upload -> ready -> cited answer against the running stack.
+e2e:
+	python eval/e2e.py
 
 lint:
 	cd services/backend && uv run ruff check . && uv run ruff format --check .
-	cd services/frontend && npm run typecheck
+	cd services/backend && uv run ruff check ../../eval --line-length 100
+	cd services/frontend && npm run lint && npm run typecheck
+
+lint-workflows:
+	uvx --from actionlint-py actionlint .github/workflows/*.yml
 
 format:
 	cd services/backend && uv run ruff format . && uv run ruff check --fix .

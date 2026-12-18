@@ -66,6 +66,10 @@ class DebugChunk(BaseModel):
 
     number: int
     chunk_id: str
+    document_id: uuid.UUID
+    filename: str
+    page_from: int | None
+    page_to: int | None
     fused_score: float
     dense_rank: int | None
     sparse_rank: int | None
@@ -151,6 +155,10 @@ async def _retrieve(
             DebugChunk(
                 number=i,
                 chunk_id=c.chunk_id,
+                document_id=uuid.UUID(c.document_id),
+                filename=c.filename,
+                page_from=c.page_from,
+                page_to=c.page_to,
                 fused_score=round(c.score, 6),
                 dense_rank=dense_ranks.get(c.chunk_id),
                 sparse_rank=sparse_ranks.get(c.chunk_id),
