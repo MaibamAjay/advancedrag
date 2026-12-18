@@ -1,0 +1,128 @@
+# CLAUDE.md
+
+Guidance for Claude Code in this repo.
+
+## What this is
+
+An advanced RAG platform base. It is a monorepo where `docker compose up` starts seven containers and runs one thin slice: sign in, upload a document, ask a question, get a cited answer.
+
+- **Source of truth:** [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md). Follow it. When something is unclear or looks wrong, stop and ask instead of guessing.
+- **Decisions:** record each choice the spec leaves open in [docs/DECISIONS.md](docs/DECISIONS.md) (date, decision, reason).
+
+## Milestone status
+
+Build one milestone at a time. After each one, run its checks, commit, list what was built, the commands to verify it, and anything skipped, then **stop for review**.
+
+| # | Milestone | Status |
+| --- | --- | --- |
+| 1 | Skeleton and infrastructure | Done (commit `2166d5d`) |
+| 2 | Database and auth (Alembic 001, password + Google/Microsoft SSO, middleware, login pages) | Next |
+| 3 | Ingestion (upload, storage, Celery task, Docling, chunking, dense + sparse encoders, OpenSearch index/alias/RRF pipeline) | To do |
+| 4 | Retrieval and chat (hybrid query, rerank hook, no-answer guard, generation with citations, SSE) | To do |
+| 5 | Tests, CI workflows, `eval/`, full README | To do |
+
+## Architecture
+
+Only `proxy` faces the browser. Everything else is on the private Compose network.
+
+| Service | Source | Port | Role |
+| --- | --- | --- | --- |
+| `proxy` | `nginx:1.30-alpine`, [deploy/nginx.conf](deploy/nginx.conf) | 8080 (dev), 80 (prod) | `/api/` → backend, `/` → frontend |
+| `frontend` | [services/frontend](services/frontend), targets `dev` / `prod` | 80 | React + TS + Vite (dev server in dev, static Nginx in prod) |
+| `backend` | [services/backend](services/backend), target `api` | 8000 | FastAPI: auth, query encoding, hybrid search, generation |
+| `worker` | [services/backend](services/backend), target `worker` | none | Celery: Docling parsing, chunking, embedding, indexing |
+| `db` | `postgres:16` | 5432 | Users, SSO identities, documents, job status |
+| `opensearch` | `opensearchproject/opensearch:${OPENSEARCH_VERSION}` (3.10.1) | 9200 | Chunks with dense and sparse vectors; hybrid search with RRF |
+| `redis` | `redis:7` | 6379 | Celery broker and result backend |
+
+The backend and worker are one uv project and one Dockerfile. They share the `uploads` and `model-cache` volumes. Chunks live only in OpenSearch, never in Postgres.
+
+## Layout (backend `services/backend/app/`)
+
+- `main.py`: app factory (`create_app`), lifespan builds clients and health probes, routers under `/api`
+- `config.py`: the **only** place that reads env vars. `CommonSettings` → `ApiSettings` (backend) / `WorkerSettings` (worker). Use `get_api_settings()` / `get_worker_settings()`. A missing value raises `ConfigError` naming the env var.
+- `api/`: routers (`health.py` so far)
+- `db/`, `auth/`, `rag/`, `clients/`, `search/`, `storage/`, `worker/`: see the spec's monorepo structure
+- `worker/celery_app.py`: Celery instance `celery_app`. Tasks go in `worker/tasks.py`.
+
+## Commands
+
+`make` is not installed on this Windows machine, so run the lines from the [Makefile](Makefile) directly.
+
+```sh
+# Stack
+docker compose up -d --build              # dev (base + override, auto-loaded)
+docker compose ps
+docker compose logs -f backend
+docker compose -f docker-compose.yml -f docker-compose.prod.yml config   # check the prod file
+
+# Backend (run inside services/backend)
+uv sync --locked                          # add --extra ingest for Docling locally
+uv run ruff check . && uv run ruff format --check .
+uv run pytest                             # -m "not slow" to skip model/Docling tests
+
+# Frontend (run inside services/frontend)
+npm ci
+npm run typecheck
+npm run build
+```
+
+Dev URLs:
+- App: http://localhost:8080
+- Health: http://localhost:8080/api/health
+- API docs (dev only): http://localhost:8080/api/docs
+- Backend direct: http://localhost:8000
+- OpenSearch (localhost only): http://localhost:9200
+
+## Rules
+
+**Python and uv**
+- Use uv only: `uv add`, `uv add --optional ingest` (worker-only), `uv add --dev`, `uv remove`, `uv run`.
+- Never create `requirements.txt`, never call `pip`, never edit `uv.lock` by hand.
+- `torch` and `torchvision` come from the `pytorch-cpu` index (`[tool.uv.sources]`). Keep it that way so no CUDA packages are pulled.
+
+**Docling**
+- Import Docling only in worker code paths (`rag/parsing.py`, `rag/chunking.py`, worker tasks).
+- The API image does not install it, so the API must never import those modules.
+
+**Types**
+- Type hints everywhere.
+- Pydantic models for every request and response. No untyped `dict` bodies.
+
+**Async and sync**
+- API: async (async SQLAlchemy, `httpx.AsyncClient` with timeouts).
+- Worker: sync.
+- CPU-heavy work, such as encoding, goes to a thread pool, never the event loop.
+
+**Providers**
+- `LLM_PROVIDER` (`openai` | `fake`) and `EMBEDDING_PROVIDER` (`local` | `fake`).
+- Tests use `fake` and never call OpenAI or download models.
+
+**Security**
+- Every query on documents or chunks (Postgres and OpenSearch) filters by `owner_id`.
+- Another user's document returns 404.
+- Secrets are never logged, returned by an endpoint or baked into images.
+- The worker never receives `OPENAI_API_KEY` or `JWT_SECRET`.
+
+**External calls**
+- Every outgoing HTTP call has a timeout.
+- Every external failure is logged with the request ID.
+
+**Commits and pinning**
+- Never commit `.env`, keys, model weights or uploads.
+- Pin versions: exact versions in lockfiles, image tags never `latest`.
+
+**Before calling a milestone done**
+- Run the tests and ruff.
+- Never mark a check as passing without running it.
+- Keep changes small, with no abstractions beyond the interfaces the spec names.
+
+## Gotchas found so far
+
+- **Windows bind mounts:** file events don't reach the containers. The dev override sets `WATCHFILES_FORCE_POLLING=true` (backend, worker) and `VITE_USE_POLLING=true` (frontend). Keep these, or hot reload breaks.
+- **Line endings:** `core.autocrlf` is on for this machine. `.gitattributes` forces LF. Keep it, because CRLF breaks the Makefile and files mounted into Linux containers.
+- **Docker build cache:** the uv cache mounts use `sharing=locked`. Without it, the parallel `api` and `worker` builds deadlock on the torch wheel lock and time out after 300 s.
+- **Proxy DNS:** Nginx resolves upstreams per request (`resolver 127.0.0.11` + variables in `proxy_pass`). It sends `Host: $host` to the frontend, because Vite rejects unknown hosts.
+- **Celery app name:** the instance is named `celery_app`. `celery -A app.worker.celery_app` finds it by scanning the module.
+- **Background build status:** a background `docker compose up` wrapped with `; echo` always reports exit 0. Check the log or the real exit code.
+- **`.env`:** the local file exists with generated `POSTGRES_PASSWORD` and `JWT_SECRET`. `OPENAI_API_KEY` is a placeholder until the user fills it in, which is needed by milestone 4.
