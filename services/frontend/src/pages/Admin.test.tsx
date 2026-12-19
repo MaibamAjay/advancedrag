@@ -8,24 +8,35 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const METRICS: MetricResult[] = [
-  ["context_recall", "Context recall", "retriever"],
-  ["context_precision", "Context precision", "retriever"],
-  ["faithfulness", "Faithfulness", "generator"],
-  ["answer_relevancy", "Answer relevance", "generator"],
-  ["answer_correctness", "Answer correctness", "generator"],
-].map(([key, label, stage]) => ({
-  key,
-  label,
-  stage: stage as MetricResult["stage"],
-  deepeval_metric: "Metric",
-  description: "",
-  score: null,
-  measured_at: null,
-}));
+function metrics(rows: [string, string, MetricResult["stage"], string | null][]): MetricResult[] {
+  return rows.map(([key, label, stage, deepeval_metric]) => ({
+    key,
+    label,
+    stage,
+    deepeval_metric,
+    description: "",
+    score: null,
+    measured_at: null,
+  }));
+}
+
+const OFFLINE = metrics([
+  ["context_recall", "Context recall", "retriever", "ContextualRecallMetric"],
+  ["context_precision", "Context precision", "retriever", "ContextualPrecisionMetric"],
+  ["faithfulness", "Faithfulness", "generator", "FaithfulnessMetric"],
+  ["answer_relevancy", "Answer relevance", "generator", "AnswerRelevancyMetric"],
+  ["answer_correctness", "Answer correctness", "generator", "GEval"],
+]);
+const ONLINE = metrics([
+  ["contextual_relevancy", "Contextual relevancy", "retriever", "ContextualRelevancyMetric"],
+  ["no_answer_rate", "No-answer rate", "retriever", null],
+  ["faithfulness", "Faithfulness", "generator", "FaithfulnessMetric"],
+  ["answer_relevancy", "Answer relevance", "generator", "AnswerRelevancyMetric"],
+]);
 
 function mode(name: ModeResult["mode"]): ModeResult {
-  return { mode: name, description: "", enabled: false, last_run_at: null, sample_count: 0, metrics: METRICS };
+  const list = name === "offline" ? OFFLINE : ONLINE;
+  return { mode: name, description: "", enabled: false, last_run_at: null, sample_count: 0, metrics: list };
 }
 
 describe("Admin", () => {
@@ -49,6 +60,14 @@ describe("Admin", () => {
     fireEvent.click(online);
     expect(screen.getByText("Online evaluation")).toBeTruthy();
     expect(screen.queryByText("Offline evaluation")).toBeNull();
+    for (const label of ["Contextual relevancy", "No-answer rate", "Faithfulness", "Answer relevance"]) {
+      expect(screen.getByText(label)).toBeTruthy();
+    }
+    for (const label of ["Context recall", "Context precision", "Answer correctness"]) {
+      expect(screen.queryByText(label)).toBeNull();
+    }
+    expect(screen.getByText("Counted, no LLM judge")).toBeTruthy();
+    expect(screen.getAllByText("—")).toHaveLength(4);
     expect(online.getAttribute("aria-pressed")).toBe("true");
     expect(offline.getAttribute("aria-pressed")).toBe("false");
   });

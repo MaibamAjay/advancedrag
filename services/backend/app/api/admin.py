@@ -9,7 +9,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from app.auth.deps import AdminUser
-from app.evals.metrics import METRICS, EvalMode, MetricKey, Stage
+from app.evals.metrics import MODE_METRICS, EvalMode, MetricKey, Stage
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -23,7 +23,7 @@ class MetricResult(BaseModel):
     key: MetricKey
     label: str
     stage: Stage
-    deepeval_metric: str
+    deepeval_metric: str | None
     description: str
     score: float | None
     measured_at: datetime | None
@@ -60,7 +60,7 @@ def _placeholder(mode: EvalMode) -> ModeResult:
                 score=None,
                 measured_at=None,
             )
-            for m in METRICS
+            for m in MODE_METRICS[mode]
         ],
     )
 

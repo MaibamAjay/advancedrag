@@ -25,7 +25,7 @@ function MetricTile({ metric }: { metric: MetricResult }) {
         </span>
       </div>
       <p className="app-muted metric-description">{metric.description}</p>
-      <span className="app-mono">{metric.deepeval_metric}</span>
+      <span className="app-mono">{metric.deepeval_metric ?? "Counted, no LLM judge"}</span>
     </li>
   );
 }
@@ -88,8 +88,8 @@ export default function Admin() {
       <div>
         <h1 className="app-page-title">Evaluation</h1>
         <p className="app-muted">
-          Retrieval and answer quality, scored with {data?.library ?? "DeepEval"}. Scores run from 0 to 1, higher
-          is better.
+          Retrieval and answer quality, scored with {data?.library ?? "DeepEval"}. Scores run from 0 to 1; higher is
+          better unless the metric says otherwise.
         </p>
       </div>
       {error && <p className="app-error">{error}</p>}

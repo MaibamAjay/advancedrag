@@ -245,9 +245,14 @@ retrieval is about 0.14 s.
 
 ### Admin evaluation dashboard
 
-Admins get an **Admin** tab with the evaluation dashboard: offline (golden set) and online
-(live chats), each with retriever checks (context recall, context precision) and generator
-checks (faithfulness, answer relevance, answer correctness), to be scored with DeepEval.
+Admins get an **Admin** tab with the evaluation dashboard, with buttons to switch between
+two modes, scored with DeepEval:
+
+- **Offline** (golden set, with reference answers): context recall and context precision
+  (retriever); faithfulness, answer relevance and answer correctness (generator).
+- **Online** (live chats, no reference answer): contextual relevancy and the no-answer rate
+  (retriever); faithfulness and answer relevance (generator).
+
 For now every score is a placeholder (`—`); the metrics are added step by step.
 
 A user becomes an admin only from the command line (they must have signed in once):

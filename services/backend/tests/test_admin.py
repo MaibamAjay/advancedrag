@@ -4,7 +4,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.admin import main as admin_cli
-from app.evals.metrics import METRICS
 
 PASSWORD = "correct horse battery"
 
@@ -45,9 +44,23 @@ def test_granted_admin_sees_placeholder_dashboard(
     body = response.json()
     assert body["library"] == "DeepEval"
     assert [m["mode"] for m in body["modes"]] == ["offline", "online"]
+    keys = {mode["mode"]: [m["key"] for m in mode["metrics"]] for mode in body["modes"]}
+    assert keys["offline"] == [
+        "context_recall",
+        "context_precision",
+        "faithfulness",
+        "answer_relevancy",
+        "answer_correctness",
+    ]
+    # Live chats have no reference answer: only reference-free checks online.
+    assert keys["online"] == [
+        "contextual_relevancy",
+        "no_answer_rate",
+        "faithfulness",
+        "answer_relevancy",
+    ]
     for mode in body["modes"]:
         assert mode["enabled"] is False
-        assert [m["key"] for m in mode["metrics"]] == [m.key for m in METRICS]
         assert all(m["score"] is None for m in mode["metrics"])
 
     admin_cli(["list"])

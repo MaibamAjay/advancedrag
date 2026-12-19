@@ -152,7 +152,7 @@ export interface MetricResult {
   key: string;
   label: string;
   stage: EvalStage;
-  deepeval_metric: string;
+  deepeval_metric: string | null; // null: computed without DeepEval
   description: string;
   score: number | null;
   measured_at: string | null;
