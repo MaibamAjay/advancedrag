@@ -148,14 +148,21 @@ export async function streamChat(
 export type EvalMode = "offline" | "online";
 export type EvalStage = "retriever" | "generator";
 
+export interface ScorePoint {
+  at: string;
+  score: number;
+}
+
 export interface MetricResult {
   key: string;
   label: string;
   stage: EvalStage;
   deepeval_metric: string | null; // null: computed without DeepEval
   description: string;
+  higher_is_better: boolean;
   score: number | null;
   measured_at: string | null;
+  history: ScorePoint[]; // oldest first
 }
 
 export interface ModeResult {

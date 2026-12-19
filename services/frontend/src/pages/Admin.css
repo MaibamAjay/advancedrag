@@ -93,7 +93,6 @@
   font-size: 24px;
   line-height: 28px;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 .metric-score-empty {
   color: var(--outline);
@@ -131,4 +130,124 @@
 .app .eval-toggle-btn:focus-visible {
   outline: 2px solid var(--secondary);
   outline-offset: 2px;
+}
+.eval-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.metric-delta {
+  min-height: 16px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--on-surface-variant);
+}
+.metric-delta-good {
+  color: var(--secondary);
+}
+.metric-delta-bad {
+  color: var(--error);
+}
+
+/* Score-over-time chart: one series, shared 0-1 axis, hairline grid. */
+.chart {
+  position: relative;
+  border-radius: 8px;
+}
+.chart:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: 2px;
+}
+.chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.chart-grid line {
+  stroke: var(--surface-variant);
+  stroke-width: 1;
+}
+.chart text {
+  fill: var(--on-surface-variant);
+  font-family: var(--font-body);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.chart text.chart-empty {
+  font-size: 12px;
+}
+.chart-line {
+  fill: none;
+  stroke: var(--secondary);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.chart-area {
+  fill: var(--secondary);
+  fill-opacity: 0.1;
+}
+.chart-dot {
+  fill: var(--secondary);
+  stroke: var(--surface-low);
+  stroke-width: 2;
+}
+.chart-crosshair {
+  stroke: var(--outline);
+  stroke-width: 1;
+}
+.chart-hit {
+  fill: transparent;
+  cursor: crosshair;
+}
+.chart-tip {
+  position: absolute;
+  transform: translate(10px, -50%);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--outline-variant);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 8%);
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--on-surface-variant);
+  z-index: 1;
+}
+.chart-tip strong {
+  font-size: 14px;
+  line-height: 18px;
+  color: var(--on-surface);
+  font-variant-numeric: tabular-nums;
+}
+.chart-tip-left {
+  transform: translate(calc(-100% - 10px), -50%);
+}
+
+/* Table view: the accessible twin of the charts. */
+.eval-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.eval-table th,
+.eval-table td {
+  text-align: left;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--outline-variant);
+}
+.eval-table th {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--on-surface-variant);
+}
+.eval-table td:last-child,
+.eval-table th:last-child {
+  text-align: right;
 }

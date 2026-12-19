@@ -253,7 +253,10 @@ two modes, scored with DeepEval:
 - **Online** (live chats, no reference answer): contextual relevancy and the no-answer rate
   (retriever); faithfulness and answer relevance (generator).
 
-For now every score is a placeholder (`—`); the metrics are added step by step.
+Each metric is a small chart of its score over time (shared 0–1 axis, hover or arrow keys
+for each run) with the latest value and the change since the previous run; **Show table**
+lists the same values. For now there are no runs, so every chart says "No runs yet"; the
+metrics are added step by step.
 
 A user becomes an admin only from the command line (they must have signed in once):
 

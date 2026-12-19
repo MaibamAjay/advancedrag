@@ -31,6 +31,7 @@ class MetricSpec:
     stage: Stage
     deepeval_metric: str | None  # None: computed without DeepEval
     description: str
+    higher_is_better: bool = True
 
 
 _ALL: tuple[MetricSpec, ...] = (
@@ -62,6 +63,7 @@ _ALL: tuple[MetricSpec, ...] = (
         None,
         "Share of chats where retrieval found nothing close enough and no answer was generated. "
         "Lower is better, unless the questions are outside the documents.",
+        higher_is_better=False,
     ),
     MetricSpec(
         "faithfulness",

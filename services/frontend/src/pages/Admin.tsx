@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import "./Admin.css";
+import ScoreChart, { formatScore } from "./ScoreChart";
 import { api, ApiError, EvalMode, EvalStage, EvaluationsResponse, MetricResult, ModeResult } from "../api";
 
 const MODE_TITLES: Record<EvalMode, string> = { offline: "Offline evaluation", online: "Online evaluation" };
@@ -7,12 +8,27 @@ const MODE_LABELS: Record<EvalMode, string> = { offline: "Offline", online: "Onl
 const STAGE_TITLES: Record<EvalStage, string> = { retriever: "Retriever checks", generator: "Generator checks" };
 const STAGES: EvalStage[] = ["retriever", "generator"];
 
-function formatScore(score: number | null): string {
-  return score === null ? "—" : score.toFixed(2);
-}
-
 function formatDate(value: string | null): string {
   return value === null ? "Never" : new Date(value).toLocaleString();
+}
+
+/** Change since the previous run, coloured by whether that direction is good for this metric. */
+function Delta({ metric }: { metric: MetricResult }) {
+  const h = metric.history;
+  // Always takes one line, so the charts in a row line up.
+  if (h.length === 0) return <span className="metric-delta" />;
+  if (h.length === 1) return <span className="metric-delta">First run</span>;
+  const change = h[h.length - 1].score - h[h.length - 2].score;
+  if (Math.abs(change) < 0.005) {
+    return <span className="metric-delta">No change vs previous run</span>;
+  }
+  const good = change > 0 === metric.higher_is_better;
+  return (
+    <span className={good ? "metric-delta metric-delta-good" : "metric-delta metric-delta-bad"}>
+      <span aria-hidden="true">{change > 0 ? "▲" : "▼"}</span> {change > 0 ? "+" : "−"}
+      {formatScore(Math.abs(change))} vs previous run ({good ? "better" : "worse"})
+    </span>
+  );
 }
 
 function MetricTile({ metric }: { metric: MetricResult }) {
@@ -21,16 +37,52 @@ function MetricTile({ metric }: { metric: MetricResult }) {
       <div className="metric-top">
         <span className="metric-label">{metric.label}</span>
         <span className={metric.score === null ? "metric-score metric-score-empty" : "metric-score"}>
-          {formatScore(metric.score)}
+          {metric.score === null ? "—" : formatScore(metric.score)}
         </span>
       </div>
+      <Delta metric={metric} />
+      <ScoreChart label={metric.label} points={metric.history} />
       <p className="app-muted metric-description">{metric.description}</p>
       <span className="app-mono">{metric.deepeval_metric ?? "Counted, no LLM judge"}</span>
     </li>
   );
 }
 
-function ModeCard({ mode }: { mode: ModeResult }) {
+/** The accessible twin of the charts: every plotted value, as rows. */
+function ScoreTable({ mode }: { mode: ModeResult }) {
+  const rows = mode.metrics.flatMap((m) => m.history.map((p) => ({ metric: m.label, ...p })));
+  if (rows.length === 0) {
+    return <p className="app-muted">No runs yet, so there are no scores to list.</p>;
+  }
+  return (
+    <table className="eval-table">
+      <thead>
+        <tr>
+          <th scope="col">Metric</th>
+          <th scope="col">Measured</th>
+          <th scope="col">Score</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={`${r.metric}-${r.at}`}>
+            <td>{r.metric}</td>
+            <td>{formatDate(r.at)}</td>
+            <td>{formatScore(r.score)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+interface ModeCardProps {
+  mode: ModeResult;
+  table: boolean;
+  onToggleTable: () => void;
+}
+
+function ModeCard({ mode, table, onToggleTable }: ModeCardProps) {
   return (
     <section className="app-card eval-mode" aria-labelledby={`eval-${mode.mode}`}>
       <div className="eval-mode-head">
@@ -44,24 +96,33 @@ function ModeCard({ mode }: { mode: ModeResult }) {
           {mode.enabled ? "Active" : "Not set up yet"}
         </span>
       </div>
-      <dl className="eval-facts">
-        <dt>Last run</dt>
-        <dd>{formatDate(mode.last_run_at)}</dd>
-        <dt>Samples</dt>
-        <dd>{mode.sample_count}</dd>
-      </dl>
-      {STAGES.map((stage) => (
-        <div key={stage} className="eval-stage">
-          <h3 className="eval-stage-title">{STAGE_TITLES[stage]}</h3>
-          <ul className="metric-grid">
-            {mode.metrics
-              .filter((m) => m.stage === stage)
-              .map((m) => (
-                <MetricTile key={m.key} metric={m} />
-              ))}
-          </ul>
-        </div>
-      ))}
+      <div className="eval-bar">
+        <dl className="eval-facts">
+          <dt>Last run</dt>
+          <dd>{formatDate(mode.last_run_at)}</dd>
+          <dt>Samples</dt>
+          <dd>{mode.sample_count}</dd>
+        </dl>
+        <button type="button" className="app-btn-secondary" aria-pressed={table} onClick={onToggleTable}>
+          {table ? "Show charts" : "Show table"}
+        </button>
+      </div>
+      {table ? (
+        <ScoreTable mode={mode} />
+      ) : (
+        STAGES.map((stage) => (
+          <div key={stage} className="eval-stage">
+            <h3 className="eval-stage-title">{STAGE_TITLES[stage]}</h3>
+            <ul className="metric-grid">
+              {mode.metrics
+                .filter((m) => m.stage === stage)
+                .map((m) => (
+                  <MetricTile key={m.key} metric={m} />
+                ))}
+            </ul>
+          </div>
+        ))
+      )}
     </section>
   );
 }
@@ -70,6 +131,8 @@ export default function Admin() {
   const [data, setData] = useState<EvaluationsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<EvalMode>("offline");
+  // Chart or table view; the choice carries over when switching mode.
+  const [table, setTable] = useState(false);
   const shown = data?.modes.find((m) => m.mode === selected);
 
   useEffect(() => {
@@ -88,8 +151,8 @@ export default function Admin() {
       <div>
         <h1 className="app-page-title">Evaluation</h1>
         <p className="app-muted">
-          Retrieval and answer quality, scored with {data?.library ?? "DeepEval"}. Scores run from 0 to 1; higher is
-          better unless the metric says otherwise.
+          Retrieval and answer quality, scored with {data?.library ?? "DeepEval"}. Each chart shows a metric's score
+          over time, from 0 to 1; higher is better unless the metric says otherwise.
         </p>
       </div>
       {error && <p className="app-error">{error}</p>}
@@ -109,7 +172,7 @@ export default function Admin() {
           ))}
         </div>
       )}
-      {shown && <ModeCard mode={shown} />}
+      {shown && <ModeCard mode={shown} table={table} onToggleTable={() => setTable((t) => !t)} />}
     </section>
   );
 }

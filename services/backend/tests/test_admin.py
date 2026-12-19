@@ -61,7 +61,10 @@ def test_granted_admin_sees_placeholder_dashboard(
     ]
     for mode in body["modes"]:
         assert mode["enabled"] is False
-        assert all(m["score"] is None for m in mode["metrics"])
+        assert all(m["score"] is None and m["history"] == [] for m in mode["metrics"])
+    online = {m["key"]: m for m in body["modes"][1]["metrics"]}
+    assert online["no_answer_rate"]["higher_is_better"] is False
+    assert online["faithfulness"]["higher_is_better"] is True
 
     admin_cli(["list"])
     assert capsys.readouterr().out.strip() == "erin@example.org"

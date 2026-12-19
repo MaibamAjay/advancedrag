@@ -19,14 +19,21 @@ MODE_DESCRIPTIONS: dict[EvalMode, str] = {
 }
 
 
+class ScorePoint(BaseModel):
+    at: datetime
+    score: float
+
+
 class MetricResult(BaseModel):
     key: MetricKey
     label: str
     stage: Stage
     deepeval_metric: str | None
     description: str
+    higher_is_better: bool
     score: float | None
     measured_at: datetime | None
+    history: list[ScorePoint]  # oldest first, for the trend chart
 
 
 class ModeResult(BaseModel):
@@ -57,8 +64,10 @@ def _placeholder(mode: EvalMode) -> ModeResult:
                 stage=m.stage,
                 deepeval_metric=m.deepeval_metric,
                 description=m.description,
+                higher_is_better=m.higher_is_better,
                 score=None,
                 measured_at=None,
+                history=[],
             )
             for m in MODE_METRICS[mode]
         ],
