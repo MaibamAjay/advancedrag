@@ -40,29 +40,28 @@ _ALL: tuple[MetricSpec, ...] = (
         "Context recall",
         "retriever",
         "ContextualRecallMetric",
-        "Share of the facts in the reference answer that the retrieved passages contain.",
+        "Reference-answer facts found in the retrieved passages.",
     ),
     MetricSpec(
         "context_precision",
         "Context precision",
         "retriever",
         "ContextualPrecisionMetric",
-        "Whether the relevant passages are ranked above the irrelevant ones.",
+        "Relevant passages ranked above irrelevant ones.",
     ),
     MetricSpec(
         "contextual_relevancy",
         "Contextual relevancy",
         "retriever",
         "ContextualRelevancyMetric",
-        "Share of the retrieved text that is relevant to the question. Needs no reference answer.",
+        "Retrieved text relevant to the question.",
     ),
     MetricSpec(
         "no_answer_rate",
         "No-answer rate",
         "retriever",
         None,
-        "Share of chats where retrieval found nothing close enough and no answer was generated. "
-        "Lower is better, unless the questions are outside the documents.",
+        "Chats with no close passage, so no answer. Lower is better.",
         higher_is_better=False,
     ),
     MetricSpec(
@@ -70,21 +69,21 @@ _ALL: tuple[MetricSpec, ...] = (
         "Faithfulness",
         "generator",
         "FaithfulnessMetric",
-        "Share of the answer's claims that the retrieved passages support.",
+        "Answer claims supported by the retrieved passages.",
     ),
     MetricSpec(
         "answer_relevancy",
         "Answer relevance",
         "generator",
         "AnswerRelevancyMetric",
-        "Share of the answer's statements that address the question.",
+        "Answer statements that address the question.",
     ),
     MetricSpec(
         "answer_correctness",
         "Answer correctness",
         "generator",
         "GEval (correctness criteria)",
-        "How well the answer matches the reference answer, judged by an LLM.",
+        "Match with the reference answer, judged by an LLM.",
     ),
 )
 

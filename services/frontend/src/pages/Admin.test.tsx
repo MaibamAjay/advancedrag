@@ -109,7 +109,7 @@ describe("Admin", () => {
 
     expect(await screen.findByText("0.82")).toBeTruthy();
     // Faithfulness fell: worse. The other offline metrics still have no runs.
-    expect(screen.getByText(/0\.08 vs previous run \(worse\)/)).toBeTruthy();
+    expect(screen.getByText(/0\.08 vs last run · worse/)).toBeTruthy();
     expect(screen.getAllByText("No runs yet")).toHaveLength(4);
 
     // Keyboard: focusing the chart reads the latest run; Home jumps to the first.
@@ -129,7 +129,7 @@ describe("Admin", () => {
     expect(screen.getByRole("button", { name: "Show charts" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show charts" }));
     // The no-answer rate going down is better.
-    expect(screen.getByText(/0\.10 vs previous run \(better\)/)).toBeTruthy();
+    expect(screen.getByText(/0\.10 vs last run · better/)).toBeTruthy();
   });
 
   it("shows the API error", async () => {

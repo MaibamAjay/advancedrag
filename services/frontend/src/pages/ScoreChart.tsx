@@ -1,14 +1,15 @@
-import { KeyboardEvent, PointerEvent, useState } from "react";
+import { KeyboardEvent, PointerEvent, useLayoutEffect, useRef, useState } from "react";
 import { ScorePoint } from "../api";
 
 // One metric's score over time, on a fixed 0-1 axis so every chart on the page compares.
-const W = 280;
-const H = 132;
-const LEFT = 30;
-const RIGHT = 12;
-const TOP = 10;
-const BOTTOM = 24;
-const PLOT_W = W - LEFT - RIGHT;
+// Drawn at the tile's real width and a fixed height, so text never scales with the tile.
+const DEFAULT_W = 240; // until measured (and in tests, which have no layout)
+const MIN_W = 120;
+const H = 104;
+const LEFT = 26;
+const RIGHT = 10;
+const TOP = 8;
+const BOTTOM = 20;
 const PLOT_H = H - TOP - BOTTOM;
 const Y_TICKS = [0, 0.5, 1];
 
@@ -39,6 +40,16 @@ interface Props {
 
 export default function ScoreChart({ label, points }: Props) {
   const [active, setActive] = useState<number | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  const [W, setW] = useState(DEFAULT_W);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setW(Math.max(MIN_W, Math.round(entry.contentRect.width))));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const PLOT_W = W - LEFT - RIGHT;
 
   const times = points.map((p) => Date.parse(p.at));
   const t0 = Math.min(...times);
@@ -63,8 +74,8 @@ export default function ScoreChart({ label, points }: Props) {
 
   if (points.length === 0) {
     return (
-      <div className="chart">
-        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label}: no runs yet`}>
+      <div className="chart" ref={ref}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label}: no runs yet`}>
           {grid}
           <text className="chart-empty" x={LEFT + PLOT_W / 2} y={yOf(0.75)} dy="0.32em" textAnchor="middle">
             No runs yet
@@ -110,6 +121,7 @@ export default function ScoreChart({ label, points }: Props) {
   return (
     <div
       className="chart"
+      ref={ref}
       tabIndex={0}
       aria-label={summary}
       onKeyDown={onKeyDown}
@@ -117,7 +129,7 @@ export default function ScoreChart({ label, points }: Props) {
       onBlur={() => setActive(null)}
     >
       <svg
-        viewBox={`0 0 ${W} ${H}`}
+        width={W} height={H} viewBox={`0 0 ${W} ${H}`}
         aria-hidden="true"
         onPointerMove={(e) => setActive(nearest(e))}
         onPointerLeave={() => setActive(null)}

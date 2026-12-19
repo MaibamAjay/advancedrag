@@ -1,22 +1,43 @@
-/* Admin: evaluation dashboard. Tokens come from theme.css. */
+/* Admin: evaluation dashboard. Tokens come from theme.css.
+   Sized so one mode (header + one row of charts) fits a laptop screen without scrolling. */
+.app-main.app-main-admin {
+  padding-top: 20px;
+  padding-bottom: 20px;
+}
 .app-page.eval-page {
-  max-width: 64rem;
+  max-width: 80rem;
+  gap: 16px;
+}
+.eval-page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px 24px;
 }
 .eval-mode {
-  gap: 20px;
+  gap: 16px;
+  padding: 20px;
 }
 .eval-mode-head {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
 }
 .eval-mode-title {
   font-family: var(--font-display);
   font-size: 20px;
   line-height: 26px;
   font-weight: 600;
-  margin: 0 0 4px;
+  margin: 0 0 2px;
+}
+.eval-mode-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .eval-pill {
   flex-shrink: 0;
@@ -35,7 +56,7 @@
 .eval-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: 4px 8px;
   margin: 0;
   font-size: 13px;
 }
@@ -43,18 +64,26 @@
   color: var(--on-surface-variant);
 }
 .eval-facts dd {
-  margin: 0 12px 0 0;
+  margin: 0 8px 0 0;
   font-variant-numeric: tabular-nums;
 }
+/* Both stages in one grid. Each tile spans five shared rows (title, change, chart,
+   description, metric name) through subgrid, so the parts line up across the row. */
+.eval-stages {
+  display: grid;
+  grid-template-columns: repeat(var(--total, 1), minmax(0, 1fr));
+  column-gap: 12px;
+  row-gap: 8px;
+}
 .eval-stage {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 16px;
-  border-top: 1px solid var(--outline-variant);
+  display: contents;
 }
 .eval-stage-title {
+  grid-row: 1;
+  grid-column: span var(--cols, 1);
   margin: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--outline-variant);
   font-size: 12px;
   line-height: 16px;
   font-weight: 600;
@@ -63,21 +92,56 @@
   color: var(--on-surface-variant);
 }
 .metric-grid {
+  grid-row: 2 / span 5;
+  grid-column: span var(--cols, 1);
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  row-gap: 4px;
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
-  gap: 12px;
 }
 .metric {
+  grid-row: span 5;
+  display: grid;
+  grid-template-rows: subgrid;
+  /* one column that may shrink below its content, so the measured chart cannot widen it */
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 4px;
+  align-items: start;
   background: var(--surface-low);
   border: 1px solid var(--outline-variant);
   border-radius: 14px;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+/* Narrow screens: stages stack and tiles wrap (the page scrolls there). */
+@media (max-width: 900px) {
+  .eval-stages {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .eval-stage {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .metric-grid {
+    grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+    grid-template-rows: none;
+    gap: 12px;
+  }
+  .metric {
+    grid-row: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .eval-stage + .eval-stage {
+    margin-top: 8px;
+  }
 }
 .metric-top {
   display: flex;
@@ -87,6 +151,10 @@
 }
 .metric-label {
   font-weight: 600;
+  line-height: 19px;
+}
+.metric .app-mono {
+  overflow-wrap: break-word;
 }
 .metric-score {
   font-family: var(--font-display);
@@ -98,8 +166,8 @@
   color: var(--outline);
 }
 .metric-description {
-  font-size: 13px;
-  line-height: 19px;
+  font-size: 12px;
+  line-height: 17px;
 }
 .eval-toggle {
   display: inline-flex;
@@ -131,13 +199,6 @@
   outline: 2px solid var(--secondary);
   outline-offset: 2px;
 }
-.eval-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-}
 .metric-delta {
   min-height: 16px;
   font-size: 12px;
@@ -154,6 +215,7 @@
 /* Score-over-time chart: one series, shared 0-1 axis, hairline grid. */
 .chart {
   position: relative;
+  min-width: 0;
   border-radius: 8px;
 }
 .chart:focus-visible {
@@ -163,7 +225,6 @@
 .chart svg {
   display: block;
   width: 100%;
-  height: auto;
   overflow: visible;
 }
 .chart-grid line {
@@ -230,7 +291,11 @@
   transform: translate(calc(-100% - 10px), -50%);
 }
 
-/* Table view: the accessible twin of the charts. */
+/* Table view: the accessible twin of the charts. Long histories scroll inside the card. */
+.eval-table-wrap {
+  max-height: calc(100vh - 280px);
+  overflow: auto;
+}
 .eval-table {
   width: 100%;
   border-collapse: collapse;

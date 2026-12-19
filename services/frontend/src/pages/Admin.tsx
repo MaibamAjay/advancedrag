@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { CSSProperties, Fragment, useEffect, useState } from "react";
 import "./Admin.css";
 import ScoreChart, { formatScore } from "./ScoreChart";
 import { api, ApiError, EvalMode, EvalStage, EvaluationsResponse, MetricResult, ModeResult } from "../api";
@@ -20,15 +20,25 @@ function Delta({ metric }: { metric: MetricResult }) {
   if (h.length === 1) return <span className="metric-delta">First run</span>;
   const change = h[h.length - 1].score - h[h.length - 2].score;
   if (Math.abs(change) < 0.005) {
-    return <span className="metric-delta">No change vs previous run</span>;
+    return <span className="metric-delta">No change vs last run</span>;
   }
   const good = change > 0 === metric.higher_is_better;
   return (
     <span className={good ? "metric-delta metric-delta-good" : "metric-delta metric-delta-bad"}>
       <span aria-hidden="true">{change > 0 ? "▲" : "▼"}</span> {change > 0 ? "+" : "−"}
-      {formatScore(Math.abs(change))} vs previous run ({good ? "better" : "worse"})
+      {formatScore(Math.abs(change))} vs last run · {good ? "better" : "worse"}
     </span>
   );
+}
+
+/** "ContextualRecallMetric" may wrap only between its words, never mid-word. */
+function breakable(name: string) {
+  return name.split(/(?=[A-Z][a-z])/).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ));
 }
 
 function MetricTile({ metric }: { metric: MetricResult }) {
@@ -43,7 +53,7 @@ function MetricTile({ metric }: { metric: MetricResult }) {
       <Delta metric={metric} />
       <ScoreChart label={metric.label} points={metric.history} />
       <p className="app-muted metric-description">{metric.description}</p>
-      <span className="app-mono">{metric.deepeval_metric ?? "Counted, no LLM judge"}</span>
+      <span className="app-mono">{metric.deepeval_metric ? breakable(metric.deepeval_metric) : "Counted, no LLM judge"}</span>
     </li>
   );
 }
@@ -92,36 +102,43 @@ function ModeCard({ mode, table, onToggleTable }: ModeCardProps) {
           </h2>
           <p className="app-muted">{mode.description}</p>
         </div>
-        <span className={mode.enabled ? "eval-pill eval-pill-on" : "eval-pill"}>
-          {mode.enabled ? "Active" : "Not set up yet"}
-        </span>
-      </div>
-      <div className="eval-bar">
-        <dl className="eval-facts">
-          <dt>Last run</dt>
-          <dd>{formatDate(mode.last_run_at)}</dd>
-          <dt>Samples</dt>
-          <dd>{mode.sample_count}</dd>
-        </dl>
-        <button type="button" className="app-btn-secondary" aria-pressed={table} onClick={onToggleTable}>
-          {table ? "Show charts" : "Show table"}
-        </button>
+        <div className="eval-mode-meta">
+          <dl className="eval-facts">
+            <dt>Last run</dt>
+            <dd>{formatDate(mode.last_run_at)}</dd>
+            <dt>Samples</dt>
+            <dd>{mode.sample_count}</dd>
+          </dl>
+          <span className={mode.enabled ? "eval-pill eval-pill-on" : "eval-pill"}>
+            {mode.enabled ? "Active" : "Not set up yet"}
+          </span>
+          <button type="button" className="app-btn-secondary" aria-pressed={table} onClick={onToggleTable}>
+            {table ? "Show charts" : "Show table"}
+          </button>
+        </div>
       </div>
       {table ? (
-        <ScoreTable mode={mode} />
+        <div className="eval-table-wrap">
+          <ScoreTable mode={mode} />
+        </div>
       ) : (
-        STAGES.map((stage) => (
-          <div key={stage} className="eval-stage">
-            <h3 className="eval-stage-title">{STAGE_TITLES[stage]}</h3>
-            <ul className="metric-grid">
-              {mode.metrics
-                .filter((m) => m.stage === stage)
-                .map((m) => (
-                  <MetricTile key={m.key} metric={m} />
-                ))}
-            </ul>
-          </div>
-        ))
+        // One grid for both stages: every tile shares its rows (title, change, chart, text),
+        // so the charts line up even when a name wraps.
+        <div className="eval-stages" style={{ "--total": mode.metrics.length } as CSSProperties}>
+          {STAGES.map((stage) => {
+            const metrics = mode.metrics.filter((m) => m.stage === stage);
+            return (
+              <div key={stage} className="eval-stage" style={{ "--cols": metrics.length } as CSSProperties}>
+                <h3 className="eval-stage-title">{STAGE_TITLES[stage]}</h3>
+                <ul className="metric-grid">
+                  {metrics.map((m) => (
+                    <MetricTile key={m.key} metric={m} />
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
       )}
     </section>
   );
@@ -148,30 +165,32 @@ export default function Admin() {
 
   return (
     <section className="app-page eval-page">
-      <div>
-        <h1 className="app-page-title">Evaluation</h1>
-        <p className="app-muted">
-          Retrieval and answer quality, scored with {data?.library ?? "DeepEval"}. Each chart shows a metric's score
-          over time, from 0 to 1; higher is better unless the metric says otherwise.
-        </p>
+      <div className="eval-page-head">
+        <div>
+          <h1 className="app-page-title">Evaluation</h1>
+          <p className="app-muted">
+            Retrieval and answer quality, scored with {data?.library ?? "DeepEval"}: each metric's score over time,
+            from 0 to 1. Higher is better unless the metric says otherwise.
+          </p>
+        </div>
+        {data && (
+          <div className="eval-toggle" role="group" aria-label="Evaluation mode">
+            {data.modes.map((m) => (
+              <button
+                key={m.mode}
+                type="button"
+                className={m.mode === selected ? "eval-toggle-btn active" : "eval-toggle-btn"}
+                aria-pressed={m.mode === selected}
+                onClick={() => setSelected(m.mode)}
+              >
+                {MODE_LABELS[m.mode]}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       {error && <p className="app-error">{error}</p>}
       {!data && !error && <p className="app-muted">Loading…</p>}
-      {data && (
-        <div className="eval-toggle" role="group" aria-label="Evaluation mode">
-          {data.modes.map((m) => (
-            <button
-              key={m.mode}
-              type="button"
-              className={m.mode === selected ? "eval-toggle-btn active" : "eval-toggle-btn"}
-              aria-pressed={m.mode === selected}
-              onClick={() => setSelected(m.mode)}
-            >
-              {MODE_LABELS[m.mode]}
-            </button>
-          ))}
-        </div>
-      )}
       {shown && <ModeCard mode={shown} table={table} onToggleTable={() => setTable((t) => !t)} />}
     </section>
   );
