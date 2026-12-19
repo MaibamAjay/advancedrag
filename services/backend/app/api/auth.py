@@ -52,6 +52,7 @@ async def _user_response(session: AsyncSession, user: User) -> UserResponse:
         email=user.email,
         display_name=user.display_name,
         has_password=user.password_hash is not None,
+        is_admin=user.is_admin,
         providers=providers,
         created_at=user.created_at,
     )

@@ -243,6 +243,19 @@ document and covers the expected page. It prints each answer, the **hit rate @5*
 needed. Example result with Gemini: hit rate 5/5, about 3.7 s average latency, of which
 retrieval is about 0.14 s.
 
+### Admin evaluation dashboard
+
+Admins get an **Admin** tab with the evaluation dashboard: offline (golden set) and online
+(live chats), each with retriever checks (context recall, context precision) and generator
+checks (faithfulness, answer relevance, answer correctness), to be scored with DeepEval.
+For now every score is a placeholder (`—`); the metrics are added step by step.
+
+A user becomes an admin only from the command line (they must have signed in once):
+
+```sh
+docker compose exec backend python -m app.admin grant you@example.org   # also: revoke EMAIL, list
+```
+
 ## Continuous integration
 
 Four GitHub Actions workflows live in `.github/workflows/`:

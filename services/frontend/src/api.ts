@@ -7,6 +7,7 @@ export interface User {
   email: string;
   display_name: string | null;
   has_password: boolean;
+  is_admin: boolean;
   providers: Provider[];
   created_at: string;
 }
@@ -144,6 +145,33 @@ export async function streamChat(
   throw new ApiError(502, "The answer stream ended unexpectedly", null);
 }
 
+export type EvalMode = "offline" | "online";
+export type EvalStage = "retriever" | "generator";
+
+export interface MetricResult {
+  key: string;
+  label: string;
+  stage: EvalStage;
+  deepeval_metric: string;
+  description: string;
+  score: number | null;
+  measured_at: string | null;
+}
+
+export interface ModeResult {
+  mode: EvalMode;
+  description: string;
+  enabled: boolean;
+  last_run_at: string | null;
+  sample_count: number;
+  metrics: MetricResult[];
+}
+
+export interface EvaluationsResponse {
+  library: string;
+  modes: ModeResult[];
+}
+
 export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".pptx", ".html", ".htm", ".md", ".markdown", ".txt"];
 
 export const api = {
@@ -164,6 +192,7 @@ export const api = {
     return apiFetch<DocumentInfo>("/documents", { method: "POST", body });
   },
   deleteDocument: (id: string) => apiFetch<void>(`/documents/${id}`, { method: "DELETE" }),
+  evaluations: () => apiFetch<EvaluationsResponse>("/admin/evaluations"),
 };
 
 // SSO is a full-page redirect, not fetch.

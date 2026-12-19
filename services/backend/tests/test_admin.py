@@ -1,0 +1,61 @@
+"""Admin flag, the grant CLI and the admin-only evaluation dashboard (Postgres + Redis)."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.admin import main as admin_cli
+from app.evals.metrics import METRICS
+
+PASSWORD = "correct horse battery"
+
+
+def sign_in(client: TestClient, email: str) -> None:
+    assert (
+        client.post("/api/auth/register", json={"email": email, "password": PASSWORD}).status_code
+        == 201
+    )
+    assert (
+        client.post("/api/auth/login", json={"email": email, "password": PASSWORD}).status_code
+        == 200
+    )
+
+
+def test_new_users_are_not_admins(client: TestClient) -> None:
+    sign_in(client, "dave@example.org")
+    assert client.get("/api/auth/me").json()["is_admin"] is False
+    response = client.get("/api/admin/evaluations")
+    assert response.status_code == 403
+    assert response.json()["code"] == "forbidden"
+
+
+def test_evaluations_require_sign_in(client: TestClient) -> None:
+    assert client.get("/api/admin/evaluations").status_code == 401
+
+
+def test_granted_admin_sees_placeholder_dashboard(
+    client: TestClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sign_in(client, "erin@example.org")
+    admin_cli(["grant", "ERIN@example.org"])
+    assert "erin@example.org: admin=yes" in capsys.readouterr().out
+    assert client.get("/api/auth/me").json()["is_admin"] is True
+
+    response = client.get("/api/admin/evaluations")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["library"] == "DeepEval"
+    assert [m["mode"] for m in body["modes"]] == ["offline", "online"]
+    for mode in body["modes"]:
+        assert mode["enabled"] is False
+        assert [m["key"] for m in mode["metrics"]] == [m.key for m in METRICS]
+        assert all(m["score"] is None for m in mode["metrics"])
+
+    admin_cli(["list"])
+    assert capsys.readouterr().out.strip() == "erin@example.org"
+    admin_cli(["revoke", "erin@example.org"])
+    assert client.get("/api/admin/evaluations").status_code == 403
+
+
+def test_grant_unknown_email_fails(migrated_db: str) -> None:
+    with pytest.raises(SystemExit, match="No user"):
+        admin_cli(["grant", "nobody@example.org"])

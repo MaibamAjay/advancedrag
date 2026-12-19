@@ -20,6 +20,7 @@ Build one milestone at a time. After each one, run its checks, commit, list what
 | 3 | Ingestion (upload, storage, Celery task, Docling, chunking, dense + sparse encoders, OpenSearch index/alias/RRF pipeline) | Done |
 | 4 | Retrieval and chat (hybrid query, rerank hook, no-answer guard, generation with citations, SSE) | Done (Gemini) |
 | 5 | Tests, CI workflows, `eval/`, full README | Done |
+| 6 | Admin evaluation dashboard (DeepEval), phase 1: admin flag + CLI, placeholder dashboard | Done (scores not computed yet) |
 
 ## Architecture
 
@@ -41,14 +42,15 @@ The backend and worker are one uv project and one Dockerfile. They share the `up
 
 - `main.py`: app factory (`create_app(settings, oauth_transport=)`), lifespan builds clients, session factory and health probes; middleware; routers under `/api`
 - `config.py`: the **only** place that reads env vars. `CommonSettings` → `ApiSettings` (backend) / `WorkerSettings` (worker). Use `get_api_settings()` / `get_worker_settings()`. A missing value raises `ConfigError` naming the env var.
-- `api/`: routers (`health.py`, `auth.py`, `documents.py` incl. `/{id}/file`, `chat.py`) and `errors.py` (the one error body)
+- `api/`: routers (`health.py`, `auth.py`, `documents.py` incl. `/{id}/file`, `chat.py`, `admin.py` = `/admin/evaluations`, admin only) and `errors.py` (the one error body)
 - `clients/llm.py`: `LLMClient` protocol (`generate`, `stream`), `OpenAILLM` (Responses API), `ChatCompletionsLLM` (Gemini's OpenAI-compatible Chat Completions; non-JSON replies and empty streams raise `LLMError`), `FakeLLM` (cites every source), `make_llm`
 - `middleware.py`: request id (reuse or generate `X-Request-ID`), JSON access log, last-resort 500 handler. `logs.py`: JSON formatter + `request_id_var`
-- `auth/`: `passwords.py` (argon2), `tokens.py` (session JWT cookie), `deps.py` (`CurrentUser`, `OptionalUser`, `SettingsDep`), `rate_limit.py`, `oauth.py` (Authlib OIDC, claim rules), `linking.py` (SSO user resolution), `schemas.py`
-- `db/`: `models.py` (User, UserIdentity, Document), `engine.py`, `session.py` (`SessionDep`). Migrations: `migrations/versions/` (`001_initial.py`), config `alembic.ini`
+- `auth/`: `passwords.py` (argon2), `tokens.py` (session JWT cookie), `deps.py` (`CurrentUser`, `OptionalUser`, `AdminUser`, `SettingsDep`), `rate_limit.py`, `oauth.py` (Authlib OIDC, claim rules), `linking.py` (SSO user resolution), `schemas.py`
+- `db/`: `models.py` (User, UserIdentity, Document), `engine.py`, `session.py` (`SessionDep`). Migrations: `migrations/versions/` (`001_initial.py`, `002_user_is_admin.py`), config `alembic.ini`
 - `db/`, `auth/`, `rag/`, `clients/`, `search/`, `storage/`, `worker/`: see the spec's monorepo structure
 - `rag/`: `formats.py` (supported uploads, shared), `embeddings.py` (Dense/SparseEncoder protocols, local + fake, `to_token_weights`, `load_encoders`), and worker-only `parsing.py` (Docling converter) and `chunking.py` (`structural_chunks`, `split_to_fit`, `HfTokenCounter`/`ApproxTokenCounter`)
 - `rag/retrieval.py` (rewrite hook `NoopRewriter`, `build_hybrid_query` with owner filter on both sub-queries (plus an optional `document_id` filter for chat scoped to one document), `best_dense_similarity` for the no-answer guard, debug `subquery_ranks`), `rag/rerank.py` (`NoopReranker`, `reranked: false`), `rag/generation.py` (`INSTRUCTIONS`, `build_prompt`, `NO_ANSWER`, `citations_for`)
+- `admin.py`: CLI `python -m app.admin grant|revoke EMAIL` / `list` (the only way to set `users.is_admin`). `evals/metrics.py`: the metric catalogue (offline/online × retriever/generator), no DeepEval import yet
 - `search/`: `client.py` (async for API, sync for worker), `setup.py` (`ensure_search`: index `chunks_v1` + alias `chunks` + pipeline `hybrid-rrf`; `python -m app.search.setup`)
 - `storage/base.py`: `Storage` protocol + `LocalStorage` (the `uploads` volume); keys `{owner_id}/{document_id}{ext}`
 - `worker/`: `celery_app.py` (Celery instance `celery_app`, JSON logging, request id from message headers, resources loaded in `worker_process_init`), `tasks.py` (`ingest_document`, retries for transient errors only), `ingest.py` (the pipeline + `Resources`), `resources.py`, `queue.py` (`CeleryJobQueue`: the API enqueues by task name, never importing worker code)
@@ -64,6 +66,7 @@ docker compose ps
 docker compose logs -f backend
 docker compose -f docker-compose.yml -f docker-compose.prod.yml config   # check the prod file
 docker compose run --rm backend alembic upgrade head                      # make migrate
+docker compose exec backend python -m app.admin grant you@example.org     # make someone admin (revoke, list)
 
 # Backend (run inside services/backend)
 uv sync --locked                          # add --extra ingest for Docling locally

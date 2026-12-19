@@ -2,12 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import "./Home.css";
 import { api, DocumentInfo, PROVIDER_LABELS, Provider, ssoLoginUrl, User } from "../api";
 import { BRAND, BrandMark } from "../brand";
+import Admin from "./Admin";
 import Chat from "./Chat";
 import Documents from "./Documents";
 
-type Tab = "chat" | "documents" | "account";
+type Tab = "chat" | "documents" | "account" | "admin";
 const POLL_MS = 3000;
 const TABS: Tab[] = ["chat", "documents", "account"];
+const ADMIN_TABS: Tab[] = [...TABS, "admin"];
 
 function initials(user: User): string {
   const source = user.display_name?.trim() || user.email.split("@")[0];
@@ -79,7 +81,7 @@ export default function Home({ user, onSignedOut }: Props) {
           </div>
 
           <nav className="app-tabs" aria-label="Workspace sections">
-            {TABS.map((t) => (
+            {(user.is_admin ? ADMIN_TABS : TABS).map((t) => (
               <button
                 key={t}
                 type="button"
@@ -107,6 +109,7 @@ export default function Home({ user, onSignedOut }: Props) {
       <main className={`app-main app-main-${tab}`}>
         {tab === "chat" && <Chat documents={documents} onDocumentsChanged={refreshDocuments} />}
         {tab === "documents" && <Documents />}
+        {tab === "admin" && user.is_admin && <Admin />}
         {tab === "account" && (
           <section className="app-page">
             <h1 className="app-page-title">Account</h1>

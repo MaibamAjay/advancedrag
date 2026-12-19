@@ -25,6 +25,7 @@ class UserResponse(BaseModel):
     email: str
     display_name: str | None
     has_password: bool
+    is_admin: bool
     providers: list[Provider]
     created_at: datetime
 
