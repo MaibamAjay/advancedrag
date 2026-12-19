@@ -102,3 +102,33 @@
   font-size: 13px;
   line-height: 19px;
 }
+.eval-toggle {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 999px;
+  background: var(--surface-container);
+}
+.app .eval-toggle-btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 6px 18px;
+  background: transparent;
+  color: var(--on-surface-variant);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--ease), color var(--ease);
+}
+.app .eval-toggle-btn:hover {
+  color: var(--on-surface);
+}
+.app .eval-toggle-btn.active {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.app .eval-toggle-btn:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: 2px;
+}

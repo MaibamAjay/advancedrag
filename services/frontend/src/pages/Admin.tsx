@@ -3,6 +3,7 @@ import "./Admin.css";
 import { api, ApiError, EvalMode, EvalStage, EvaluationsResponse, MetricResult, ModeResult } from "../api";
 
 const MODE_TITLES: Record<EvalMode, string> = { offline: "Offline evaluation", online: "Online evaluation" };
+const MODE_LABELS: Record<EvalMode, string> = { offline: "Offline", online: "Online" };
 const STAGE_TITLES: Record<EvalStage, string> = { retriever: "Retriever checks", generator: "Generator checks" };
 const STAGES: EvalStage[] = ["retriever", "generator"];
 
@@ -68,6 +69,8 @@ function ModeCard({ mode }: { mode: ModeResult }) {
 export default function Admin() {
   const [data, setData] = useState<EvaluationsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<EvalMode>("offline");
+  const shown = data?.modes.find((m) => m.mode === selected);
 
   useEffect(() => {
     let active = true;
@@ -91,7 +94,22 @@ export default function Admin() {
       </div>
       {error && <p className="app-error">{error}</p>}
       {!data && !error && <p className="app-muted">Loading…</p>}
-      {data?.modes.map((mode) => <ModeCard key={mode.mode} mode={mode} />)}
+      {data && (
+        <div className="eval-toggle" role="group" aria-label="Evaluation mode">
+          {data.modes.map((m) => (
+            <button
+              key={m.mode}
+              type="button"
+              className={m.mode === selected ? "eval-toggle-btn active" : "eval-toggle-btn"}
+              aria-pressed={m.mode === selected}
+              onClick={() => setSelected(m.mode)}
+            >
+              {MODE_LABELS[m.mode]}
+            </button>
+          ))}
+        </div>
+      )}
+      {shown && <ModeCard mode={shown} />}
     </section>
   );
 }

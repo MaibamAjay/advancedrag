@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, EvaluationsResponse, MetricResult, ModeResult } from "../api";
 import Admin from "./Admin";
@@ -29,20 +29,28 @@ function mode(name: ModeResult["mode"]): ModeResult {
 }
 
 describe("Admin", () => {
-  it("shows both modes with retriever and generator placeholders", async () => {
+  it("shows one mode at a time, switched by the toggle buttons", async () => {
     const data: EvaluationsResponse = { library: "DeepEval", modes: [mode("offline"), mode("online")] };
     vi.spyOn(api, "evaluations").mockResolvedValue(data);
     render(<Admin />);
 
     expect(await screen.findByText("Offline evaluation")).toBeTruthy();
-    expect(screen.getByText("Online evaluation")).toBeTruthy();
-    expect(screen.getAllByText("Retriever checks")).toHaveLength(2);
-    expect(screen.getAllByText("Generator checks")).toHaveLength(2);
+    expect(screen.queryByText("Online evaluation")).toBeNull();
+    const offline = screen.getByRole("button", { name: "Offline" });
+    const online = screen.getByRole("button", { name: "Online" });
+    expect(offline.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Retriever checks")).toBeTruthy();
+    expect(screen.getByText("Generator checks")).toBeTruthy();
     for (const label of ["Context recall", "Context precision", "Faithfulness", "Answer relevance", "Answer correctness"]) {
-      expect(screen.getAllByText(label)).toHaveLength(2);
+      expect(screen.getByText(label)).toBeTruthy();
     }
-    expect(screen.getAllByText("—")).toHaveLength(10);
-    expect(screen.getAllByText("Not set up yet")).toHaveLength(2);
+    expect(screen.getAllByText("—")).toHaveLength(5);
+
+    fireEvent.click(online);
+    expect(screen.getByText("Online evaluation")).toBeTruthy();
+    expect(screen.queryByText("Offline evaluation")).toBeNull();
+    expect(online.getAttribute("aria-pressed")).toBe("true");
+    expect(offline.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("shows the API error", async () => {
