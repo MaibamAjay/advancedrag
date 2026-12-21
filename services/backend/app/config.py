@@ -83,6 +83,10 @@ class ApiSettings(CommonSettings):
     min_dense_similarity: float = Field(default=0.45, ge=-1.0, le=1.0)
     llm_timeout_s: float = Field(default=60.0, gt=0)
 
+    # Offline evaluation runs (the evaluator service enforces the same two limits)
+    eval_max_calls_per_run: int = Field(default=300, gt=0)
+    eval_daily_call_cap: int = Field(default=350, ge=0)  # Gemini calls per Pacific-time day
+
     # Sessions and login protection
     session_ttl_hours: int = 24
     login_rate_limit_per_minute: int = 5

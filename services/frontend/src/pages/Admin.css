@@ -316,3 +316,97 @@
 .eval-table th:last-child {
   text-align: right;
 }
+
+/* Offline runs: one status row (progress, quota, actions) and the confirmation. */
+.eval-run {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.eval-run-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface-low);
+  border: 1px solid var(--outline-variant);
+}
+.eval-run-status {
+  flex: 1 1 20rem;
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.eval-run-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--secondary);
+  animation: eval-pulse 1.4s ease-in-out infinite;
+}
+@keyframes eval-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .eval-run-dot {
+    animation: none;
+  }
+}
+.eval-run-quota {
+  font-size: 12px;
+  color: var(--on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+.eval-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-lowest);
+  font-size: 13px;
+}
+.eval-confirm p {
+  margin: 0;
+}
+.eval-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.eval-categories legend {
+  font-weight: 600;
+  margin-bottom: 4px;
+  padding: 0;
+}
+.eval-categories label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.eval-warn {
+  color: var(--error);
+}
+.eval-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+.eval-runs-table {
+  margin-bottom: 16px;
+}
+.eval-runs-table caption {
+  text-align: left;
+  font-weight: 600;
+  padding: 0 12px 8px;
+}

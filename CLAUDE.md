@@ -4,7 +4,7 @@ Guidance for Claude Code in this repo.
 
 ## What this is
 
-An advanced RAG platform base. It is a monorepo where `docker compose up` starts seven containers and runs one thin slice: sign in, upload a document, ask a question, get a cited answer.
+An advanced RAG platform base. It is a monorepo where `docker compose up` starts eight containers and runs one thin slice: sign in, upload a document, ask a question, get a cited answer. Admins also run offline evaluations from the admin panel.
 
 - **Source of truth:** [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md). Follow it. When something is unclear or looks wrong, stop and ask instead of guessing.
 - **Decisions:** record each choice the spec leaves open in [docs/DECISIONS.md](docs/DECISIONS.md) (date, decision, reason).
@@ -20,7 +20,8 @@ Build one milestone at a time. After each one, run its checks, commit, list what
 | 3 | Ingestion (upload, storage, Celery task, Docling, chunking, dense + sparse encoders, OpenSearch index/alias/RRF pipeline) | Done |
 | 4 | Retrieval and chat (hybrid query, rerank hook, no-answer guard, generation with citations, SSE) | Done (Gemini) |
 | 5 | Tests, CI workflows, `eval/`, full README | Done |
-| 6 | Admin evaluation dashboard (DeepEval), phase 1: admin flag + CLI, placeholder dashboard | Done (scores not computed yet) |
+| 6 | Admin evaluation dashboard (DeepEval), phase 1: admin flag + CLI, placeholder dashboard | Done |
+| 7 | Offline evaluation from the panel: golden set, `evaluator` service, runs in Postgres, quota guard | Built, awaiting review (online scoring not built) |
 
 ## Architecture
 
@@ -34,7 +35,8 @@ Only `proxy` faces the browser. Everything else is on the private Compose networ
 | `worker` | [services/backend](services/backend), target `worker` | none | Celery: Docling parsing, chunking, embedding, indexing |
 | `db` | `postgres:16` | 5432 | Users, SSO identities, documents, job status |
 | `opensearch` | `opensearchproject/opensearch:${OPENSEARCH_VERSION}` (3.10.1) | 9200 | Chunks with dense and sparse vectors; hybrid search with RRF |
-| `redis` | `redis:7` | 6379 | Celery broker and result backend |
+| `redis` | `redis:7` | 6379 | Celery broker and result backend; evaluation call budget |
+| `evaluator` | [services/evaluator](services/evaluator) (own uv project, own Dockerfile) | none | Celery on queue `eval`: offline runs with DeepEval, Gemini judge |
 
 The backend and worker are one uv project and one Dockerfile. They share the `uploads` and `model-cache` volumes. Chunks live only in OpenSearch, never in Postgres.
 
@@ -42,18 +44,27 @@ The backend and worker are one uv project and one Dockerfile. They share the `up
 
 - `main.py`: app factory (`create_app(settings, oauth_transport=)`), lifespan builds clients, session factory and health probes; middleware; routers under `/api`
 - `config.py`: the **only** place that reads env vars. `CommonSettings` → `ApiSettings` (backend) / `WorkerSettings` (worker). Use `get_api_settings()` / `get_worker_settings()`. A missing value raises `ConfigError` naming the env var.
-- `api/`: routers (`health.py`, `auth.py`, `documents.py` incl. `/{id}/file`, `chat.py`, `admin.py` = `/admin/evaluations`, admin only) and `errors.py` (the one error body)
+- `api/`: routers (`health.py`, `auth.py`, `documents.py` incl. `/{id}/file`, `chat.py` (debug chunks include `text`), `admin.py` = `/admin/evaluations` + `POST /admin/evaluations/offline/runs` and `.../{id}/resume`, admin only) and `errors.py` (the one error body)
 - `clients/llm.py`: `LLMClient` protocol (`generate`, `stream`), `OpenAILLM` (Responses API), `ChatCompletionsLLM` (Gemini's OpenAI-compatible Chat Completions; non-JSON replies and empty streams raise `LLMError`), `FakeLLM` (cites every source), `make_llm`
 - `middleware.py`: request id (reuse or generate `X-Request-ID`), JSON access log, last-resort 500 handler. `logs.py`: JSON formatter + `request_id_var`
 - `auth/`: `passwords.py` (argon2), `tokens.py` (session JWT cookie), `deps.py` (`CurrentUser`, `OptionalUser`, `AdminUser`, `SettingsDep`), `rate_limit.py`, `oauth.py` (Authlib OIDC, claim rules), `linking.py` (SSO user resolution), `schemas.py`
-- `db/`: `models.py` (User, UserIdentity, Document), `engine.py`, `session.py` (`SessionDep`). Migrations: `migrations/versions/` (`001_initial.py`, `002_user_is_admin.py`), config `alembic.ini`
+- `db/`: `models.py` (User, UserIdentity, Document, EvalRun, EvalResult), `engine.py`, `session.py` (`SessionDep`). Migrations: `migrations/versions/` (`001_initial.py`, `002_user_is_admin.py`, `003_eval_runs.py`), config `alembic.ini`
 - `db/`, `auth/`, `rag/`, `clients/`, `search/`, `storage/`, `worker/`: see the spec's monorepo structure
 - `rag/`: `formats.py` (supported uploads, shared), `embeddings.py` (Dense/SparseEncoder protocols, local + fake, `to_token_weights`, `load_encoders`), and worker-only `parsing.py` (Docling converter) and `chunking.py` (`structural_chunks`, `split_to_fit`, `HfTokenCounter`/`ApproxTokenCounter`)
 - `rag/retrieval.py` (rewrite hook `NoopRewriter`, `build_hybrid_query` with owner filter on both sub-queries (plus an optional `document_id` filter for chat scoped to one document), `best_dense_similarity` for the no-answer guard, debug `subquery_ranks`), `rag/rerank.py` (`NoopReranker`, `reranked: false`), `rag/generation.py` (`INSTRUCTIONS`, `build_prompt`, `NO_ANSWER`, `citations_for`)
-- `admin.py`: CLI `python -m app.admin grant|revoke EMAIL` / `list` (the only way to set `users.is_admin`). `evals/metrics.py`: the metric catalogue, `MODE_METRICS` (offline: recall, precision, faithfulness, relevance, correctness; online, reference-free: contextual relevancy, no-answer rate, faithfulness, relevance), no DeepEval import yet
+- `admin.py`: CLI `python -m app.admin grant|revoke EMAIL` / `list` (the only way to set `users.is_admin`). `evals/metrics.py`: the metric catalogue, `MODE_METRICS` (offline: recall, precision, faithfulness, relevance, correctness; online, reference-free: contextual relevancy, no-answer rate, faithfulness, relevance), no DeepEval import (the evaluator runs DeepEval). `evals/control.py`: the Redis keys shared with the evaluator (`eval:golden`, `eval:calls:<Pacific date>`)
 - `search/`: `client.py` (async for API, sync for worker), `setup.py` (`ensure_search`: index `chunks_v1` + alias `chunks` + pipeline `hybrid-rrf`; `python -m app.search.setup`)
 - `storage/base.py`: `Storage` protocol + `LocalStorage` (the `uploads` volume); keys `{owner_id}/{document_id}{ext}`
-- `worker/`: `celery_app.py` (Celery instance `celery_app`, JSON logging, request id from message headers, resources loaded in `worker_process_init`), `tasks.py` (`ingest_document`, retries for transient errors only), `ingest.py` (the pipeline + `Resources`), `resources.py`, `queue.py` (`CeleryJobQueue`: the API enqueues by task name, never importing worker code)
+- `worker/`: `celery_app.py` (Celery instance `celery_app`, JSON logging, request id from message headers, resources loaded in `worker_process_init`), `tasks.py` (`ingest_document`, retries for transient errors only), `ingest.py` (the pipeline + `Resources`), `resources.py`, `queue.py` (`CeleryJobQueue`: the API enqueues by task name, never importing worker or evaluator code; `enqueue_eval` → `evaluator.tasks.run_offline_eval` on queue `eval`)
+
+## Evaluator (`services/evaluator/evaluator/`)
+
+Its own uv project: `deepeval==4.3.7` in the backend lock would downgrade `huggingface-hub` and `transformers` for the API and worker. It imports no backend code.
+
+- `config.py` (the only env reader; the Gemini key and eval password are checked when a run starts, so the stack runs without them), `control.py` (Redis keys, mirror of `app/evals/control.py`), `golden.py` (`/data/eval/golden.jsonl`)
+- `judge.py`: `Budget` (pacing `EVAL_RPM`, run's `max_calls`, `DailyCounter` in Redis), `GeminiJudge` (DeepEval model on Gemini's OpenAI endpoint, disk cache by prompt, bad JSON not cached, daily 429 → `StopRun`)
+- `scoring.py` (`score_case`, `summarize`, 8 judge calls per answerable case), `app_client.py` (HTTP as the eval user; session cookie sent as a header), `store.py` (SQL on `eval_runs`/`eval_results`), `runner.py` (`run_offline`: saves each answer and score, so stopped runs resume)
+- `celery_app.py` + `resources.py` (at start: publish `eval:golden`, mark `running` runs `stopped`), `tasks.py`, `import_results.py` (CLI for the old script's results files)
 
 ## Commands
 
@@ -86,6 +97,9 @@ npm run build
 # Evaluation and end to end (against the running stack; standard library only)
 python eval/run_eval.py                   # hit rate @5 and latency (calls the real LLM 5 times)
 python eval/e2e.py                        # upload -> ready -> cited answer
+# Offline evaluation: start it from the admin panel (Run evaluation). Evaluator checks:
+cd services/evaluator && uv run ruff check . && uv run ruff format --check . && uv run pytest
+docker compose logs -f evaluator
 uvx --from actionlint-py actionlint .github/workflows/*.yml   # lint CI workflows
 ```
 
@@ -165,7 +179,9 @@ Dev URLs:
 - **OCR is RapidOCR on ONNX Runtime** (set explicitly in `make_converter`). The automatic choice picks the PyTorch backend, which fails to load its models.
 - **transformers 5** removed `build_inputs_with_special_tokens`; count specials with `len(tok.encode("", add_special_tokens=True))`.
 - **Production sizing (owner decision):** 1 uvicorn process and 1 worker container (one document at a time). Do not raise these without asking.
-- **Memory:** Docker Desktop has 7.5 GiB here. Backend ≈ 0.6 GiB (both encoders), worker ≈ 1 GiB idle and more while parsing, OpenSearch ≈ 1.8 GiB.
+- **Memory:** Docker Desktop has 7.5 GiB here. Backend ≈ 0.6 GiB (both encoders), worker ≈ 1 GiB idle and more while parsing, OpenSearch ≈ 1.8 GiB, evaluator ≈ 0.2 GiB.
+- **Gemini free tier:** about 500 requests a day per project (third-party figures; check AI Studio), shared by the app and the evaluator. A whole-set offline run is about 265 calls. Only the evaluator's own calls count toward `EVAL_DAILY_CALL_CAP`, not normal chat use.
+- **Evaluator hot reload:** the dev evaluator restarts on code edits (watchfiles). A restart during a run marks it `stopped`; resume it from the panel (answers and judge replies are not paid again).
 - **Model cache:** the `model-cache` volume (≈1.2 GB: BGE, sparse encoder, Docling layout models) persists across restarts; `docker compose down -v` deletes it.
 - **Running a CI-style e2e locally:** stop the dev stack first (memory), use `docker compose -p rag-e2e --env-file <ci.env> -f docker-compose.yml -f .github/ci/docker-compose.e2e.yml`, never overwrite the user's `.env`, then `down -v --rmi local` and `docker compose start`.
 - **Dev data from checks:** user `m3check@example.org` (password `m3 check password`) and `demo@example.org` exist in the dev db with sample documents.

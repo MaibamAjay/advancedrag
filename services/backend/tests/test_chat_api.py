@@ -238,6 +238,7 @@ def test_debug_reports_dense_and_sparse_ranks(client: TestClient, search: OpenSe
     assert top["number"] == 1
     assert top["filename"] == "policies.pdf" and top["page_from"] == 1
     assert top["dense_rank"] == 1 and top["sparse_rank"] == 1
+    assert top["text"] == REFUND
 
 
 def test_llm_failure_is_502(client: TestClient, search: OpenSearch, fake_llm: FakeLLM) -> None:

@@ -34,3 +34,7 @@ Thumbs.db
 .ci-models/
 .hf-cache/
 compose-logs.txt
+
+# Offline evaluation: judge cache and run results (local only)
+eval/.cache/
+eval/results/

@@ -174,9 +174,60 @@ export interface ModeResult {
   metrics: MetricResult[];
 }
 
+export type EvalRunStatus = "queued" | "running" | "succeeded" | "stopped" | "failed";
+
+export interface Fraction {
+  count: number;
+  total: number;
+}
+
+export interface RunSummary {
+  hit_rate: number | null;
+  metrics: Record<string, { mean: number | null; n: number }>;
+  correct_refusals: Fraction | null; // unanswerable cases given the no-answer reply
+  false_refusals: Fraction | null; // answerable cases given the no-answer reply
+  metric_errors: number;
+}
+
+export interface EvalRun {
+  id: string;
+  status: EvalRunStatus;
+  categories: string[] | null; // null: the whole golden set
+  judge_model: string | null;
+  max_calls: number;
+  cases_total: number;
+  cases_done: number;
+  chat_calls: number;
+  judge_calls: number;
+  summary: RunSummary | null;
+  error: string | null;
+  imported: boolean;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface GoldenCategory {
+  name: string;
+  cases: number;
+  answerable: number;
+}
+
+export interface OfflineControl {
+  available: boolean; // the evaluator service is running
+  categories: GoldenCategory[];
+  judge_calls_per_case: number;
+  judge_model: string | null;
+  max_calls_per_run: number;
+  daily_call_cap: number;
+  calls_today: number;
+  runs: EvalRun[]; // newest first
+}
+
 export interface EvaluationsResponse {
   library: string;
   modes: ModeResult[];
+  offline: OfflineControl;
 }
 
 export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".pptx", ".html", ".htm", ".md", ".markdown", ".txt"];
@@ -200,6 +251,13 @@ export const api = {
   },
   deleteDocument: (id: string) => apiFetch<void>(`/documents/${id}`, { method: "DELETE" }),
   evaluations: () => apiFetch<EvaluationsResponse>("/admin/evaluations"),
+  startOfflineRun: (categories: string[] | null) =>
+    apiFetch<EvalRun>("/admin/evaluations/offline/runs", {
+      method: "POST",
+      body: JSON.stringify({ categories }),
+    }),
+  resumeEvalRun: (id: string) =>
+    apiFetch<EvalRun>(`/admin/evaluations/offline/runs/${id}/resume`, { method: "POST" }),
 };
 
 // SSO is a full-page redirect, not fetch.

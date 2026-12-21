@@ -1,7 +1,19 @@
-import { CSSProperties, Fragment, useEffect, useState } from "react";
+import { CSSProperties, Fragment, useCallback, useEffect, useState } from "react";
 import "./Admin.css";
 import ScoreChart, { formatScore } from "./ScoreChart";
-import { api, ApiError, EvalMode, EvalStage, EvaluationsResponse, MetricResult, ModeResult } from "../api";
+import EvalRunPanel, { activeRun, RunsTable } from "./EvalRunPanel";
+import {
+  api,
+  ApiError,
+  EvalMode,
+  EvalStage,
+  EvaluationsResponse,
+  MetricResult,
+  ModeResult,
+  OfflineControl,
+} from "../api";
+
+const POLL_MS = 5000; // while a run is queued or running
 
 const MODE_TITLES: Record<EvalMode, string> = { offline: "Offline evaluation", online: "Online evaluation" };
 const MODE_LABELS: Record<EvalMode, string> = { offline: "Offline", online: "Online" };
@@ -90,9 +102,11 @@ interface ModeCardProps {
   mode: ModeResult;
   table: boolean;
   onToggleTable: () => void;
+  control?: OfflineControl; // offline only: start runs, follow progress
+  onChanged: () => void;
 }
 
-function ModeCard({ mode, table, onToggleTable }: ModeCardProps) {
+function ModeCard({ mode, table, onToggleTable, control, onChanged }: ModeCardProps) {
   return (
     <section className="app-card eval-mode" aria-labelledby={`eval-${mode.mode}`}>
       <div className="eval-mode-head">
@@ -109,16 +123,16 @@ function ModeCard({ mode, table, onToggleTable }: ModeCardProps) {
             <dt>Samples</dt>
             <dd>{mode.sample_count}</dd>
           </dl>
-          <span className={mode.enabled ? "eval-pill eval-pill-on" : "eval-pill"}>
-            {mode.enabled ? "Active" : "Not set up yet"}
-          </span>
+          {!mode.enabled && <span className="eval-pill">Not set up yet</span>}
           <button type="button" className="app-btn-secondary" aria-pressed={table} onClick={onToggleTable}>
             {table ? "Show charts" : "Show table"}
           </button>
         </div>
       </div>
+      {control && <EvalRunPanel control={control} onChanged={onChanged} />}
       {table ? (
         <div className="eval-table-wrap">
+          {control && <RunsTable runs={control.runs} />}
           <ScoreTable mode={mode} />
         </div>
       ) : (
@@ -152,16 +166,25 @@ export default function Admin() {
   const [table, setTable] = useState(false);
   const shown = data?.modes.find((m) => m.mode === selected);
 
-  useEffect(() => {
-    let active = true;
+  const load = useCallback(() => {
     api
       .evaluations()
-      .then((r) => active && setData(r))
-      .catch((err: unknown) => active && setError(err instanceof ApiError ? err.message : "Could not load metrics"));
-    return () => {
-      active = false;
-    };
+      .then((r) => {
+        setData(r);
+        setError(null);
+      })
+      .catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Could not load metrics"));
   }, []);
+
+  useEffect(load, [load]);
+
+  // Follow a queued or running run until it finishes.
+  const running = data ? activeRun(data.offline) !== undefined : false;
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(load, POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [running, load]);
 
   return (
     <section className="app-page eval-page">
@@ -191,7 +214,15 @@ export default function Admin() {
       </div>
       {error && <p className="app-error">{error}</p>}
       {!data && !error && <p className="app-muted">Loading…</p>}
-      {shown && <ModeCard mode={shown} table={table} onToggleTable={() => setTable((t) => !t)} />}
+      {shown && data && (
+        <ModeCard
+          mode={shown}
+          table={table}
+          onToggleTable={() => setTable((t) => !t)}
+          control={shown.mode === "offline" ? data.offline : undefined}
+          onChanged={load}
+        />
+      )}
     </section>
   );
 }

@@ -18,6 +18,11 @@ services:
       # One container, one document at a time (--concurrency=1). Scale with replicas.
       replicas: 1
       resources: {limits: {cpus: "2", memory: 8G}}   # Docling + encoders
+  evaluator:
+    image: "ghcr.io/${GH_OWNER}/rag-evaluator:${TAG}"
+    restart: unless-stopped
+    deploy:
+      resources: {limits: {memory: 1G}}
   opensearch:
     environment:
       OPENSEARCH_JAVA_OPTS: -Xms4g -Xmx4g      # about half the container's memory

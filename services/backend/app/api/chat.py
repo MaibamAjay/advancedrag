@@ -67,7 +67,10 @@ class Timings(BaseModel):
 
 
 class DebugChunk(BaseModel):
-    """Where each context chunk ranked in each sub-query alone (None = not in its top list)."""
+    """Where each context chunk ranked in each sub-query alone (None = not in its top list).
+
+    `text` is the full chunk the model saw, for the offline evaluation's retrieval context.
+    """
 
     number: int
     chunk_id: str
@@ -78,6 +81,7 @@ class DebugChunk(BaseModel):
     fused_score: float
     dense_rank: int | None
     sparse_rank: int | None
+    text: str
 
 
 class ChatResponse(BaseModel):
@@ -171,6 +175,7 @@ async def _retrieve(
                 fused_score=round(c.score, 6),
                 dense_rank=dense_ranks.get(c.chunk_id),
                 sparse_rank=sparse_ranks.get(c.chunk_id),
+                text=c.text,
             )
             for i, c in enumerate(chunks, start=1)
         ]

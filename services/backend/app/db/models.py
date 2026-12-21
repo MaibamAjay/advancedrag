@@ -6,6 +6,7 @@ so adding a value later is a one-line migration.
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -21,7 +22,9 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 NAMING_CONVENTION = {
@@ -34,6 +37,10 @@ NAMING_CONVENTION = {
 
 SSO_PROVIDERS = ("google", "microsoft")
 DOCUMENT_STATUSES = ("queued", "processing", "ready", "failed")
+EVAL_MODES = ("offline", "online")
+# stopped: out of budget or quota, or the evaluator restarted; it can be resumed.
+EVAL_RUN_STATUSES = ("queued", "running", "succeeded", "stopped", "failed")
+ACTIVE_EVAL_STATUSES = ("queued", "running")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -108,3 +115,63 @@ class Document(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class EvalRun(Base):
+    """One evaluation run. The `evaluator` service fills in progress, scores and summary."""
+
+    __tablename__ = "eval_runs"
+    __table_args__ = (
+        CheckConstraint(_in("mode", EVAL_MODES), name="mode"),
+        CheckConstraint(_in("status", EVAL_RUN_STATUSES), name="status"),
+        Index("ix_eval_runs_mode_created_at", "mode", "created_at"),
+        # One active run per mode: a second click cannot start a parallel run.
+        Index(
+            "uq_eval_runs_active_mode",
+            "mode",
+            unique=True,
+            postgresql_where=text(_in("status", ACTIVE_EVAL_STATUSES)),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    mode: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(20), default="queued", server_default="queued")
+    # None: the whole golden set. A list: only these categories.
+    categories: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    # Null for imported runs, or when the admin was deleted.
+    triggered_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    judge_model: Mapped[str | None] = mapped_column(String(100))
+    max_calls: Mapped[int] = mapped_column(Integer)  # Gemini calls per execution (resume: again)
+    cases_total: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    cases_done: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    chat_calls: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    judge_calls: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EvalResult(Base):
+    """One golden case in a run: the app's answer first, the scores once judged."""
+
+    __tablename__ = "eval_results"
+    __table_args__ = (UniqueConstraint("run_id", "case_id", name="uq_eval_results_run_id_case_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("eval_runs.id", ondelete="CASCADE"))
+    case_id: Mapped[str] = mapped_column(String(50))
+    category: Mapped[str] = mapped_column(String(30))
+    answerable: Mapped[bool] = mapped_column(Boolean)
+    response: Mapped[dict[str, Any]] = mapped_column(JSONB)  # the /api/chat response (debug)
+    outcome: Mapped[str | None] = mapped_column(String(30))  # null until scored
+    refused: Mapped[bool | None] = mapped_column(Boolean)
+    hit: Mapped[bool | None] = mapped_column(Boolean)
+    scores: Mapped[dict[str, float] | None] = mapped_column(JSONB(none_as_null=True))
+    errors: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

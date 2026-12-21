@@ -1,0 +1,67 @@
+# Evaluator: lint and unit tests on every change; image to GHCR after a merge to main.
+name: evaluator
+
+on:
+  push:
+    branches: [main]
+    paths: ["services/evaluator/**", "eval/golden.jsonl", ".github/workflows/evaluator.yml"]
+  pull_request:
+    paths: ["services/evaluator/**", "eval/golden.jsonl", ".github/workflows/evaluator.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evaluator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/evaluator
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.14.0"
+          enable-cache: true
+          cache-dependency-glob: services/evaluator/uv.lock
+      - name: Install (locked)
+        run: uv sync --locked
+      - name: Lint
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Tests (fakes only, no Postgres, Redis, Gemini or app)
+        run: uv run pytest
+
+  image:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Image owner (GHCR names must be lowercase)
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push rag-evaluator
+        uses: docker/build-push-action@v7
+        with:
+          context: services/evaluator
+          build-contexts: evaldata=eval
+          push: true
+          tags: ghcr.io/${{ env.OWNER }}/rag-evaluator:${{ github.sha }}
+          cache-from: type=gha,scope=rag-evaluator
+          cache-to: type=gha,mode=max,scope=rag-evaluator

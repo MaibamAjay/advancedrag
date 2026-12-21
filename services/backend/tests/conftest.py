@@ -100,7 +100,9 @@ def clean_db(migrated_db: str) -> Iterator[None]:
     yield
     engine = create_engine(migrated_db)
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE users, user_identities, documents CASCADE"))
+        conn.execute(
+            text("TRUNCATE users, user_identities, documents, eval_runs, eval_results CASCADE")
+        )
     engine.dispose()
 
 
@@ -152,12 +154,18 @@ def clean_search() -> Iterator[None]:
 class FakeJobQueue:
     def __init__(self) -> None:
         self.enqueued: list[tuple[uuid.UUID, str | None]] = []
+        self.eval_runs: list[uuid.UUID] = []
         self.fail = False
 
     def enqueue_ingest(self, document_id: uuid.UUID, request_id: str | None) -> None:
         if self.fail:
             raise ConnectionError("broker down")
         self.enqueued.append((document_id, request_id))
+
+    def enqueue_eval(self, run_id: uuid.UUID, request_id: str | None) -> None:
+        if self.fail:
+            raise ConnectionError("broker down")
+        self.eval_runs.append(run_id)
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, EvaluationsResponse, MetricResult, ModeResult } from "../api";
+import { api, ApiError, EvalRun, EvaluationsResponse, MetricResult, ModeResult, OfflineControl } from "../api";
 import Admin from "./Admin";
 
 afterEach(() => {
@@ -41,9 +41,52 @@ function mode(name: ModeResult["mode"]): ModeResult {
   return { mode: name, description: "", enabled: false, last_run_at: null, sample_count: 0, metrics: list };
 }
 
+function control(overrides: Partial<OfflineControl> = {}): OfflineControl {
+  return {
+    available: true,
+    categories: [
+      { name: "fact", cases: 10, answerable: 10 },
+      { name: "multi_hop", cases: 3, answerable: 3 },
+      { name: "unanswerable", cases: 4, answerable: 0 },
+    ],
+    judge_calls_per_case: 8,
+    judge_model: "gemini-test",
+    max_calls_per_run: 300,
+    daily_call_cap: 350,
+    calls_today: 0,
+    runs: [],
+    ...overrides,
+  };
+}
+
+function run(overrides: Partial<EvalRun> = {}): EvalRun {
+  return {
+    id: "run-1",
+    status: "succeeded",
+    categories: null,
+    judge_model: "gemini-test",
+    max_calls: 300,
+    cases_total: 17,
+    cases_done: 17,
+    chat_calls: 17,
+    judge_calls: 104,
+    summary: null,
+    error: null,
+    imported: false,
+    created_at: "2026-12-21T08:00:00Z",
+    started_at: "2026-12-21T08:00:00Z",
+    finished_at: "2026-12-21T08:30:00Z",
+    ...overrides,
+  };
+}
+
+function respond(offline: OfflineControl = control()): EvaluationsResponse {
+  return { library: "DeepEval", modes: [mode("offline"), mode("online")], offline };
+}
+
 describe("Admin", () => {
   it("shows one mode at a time, switched by the toggle buttons", async () => {
-    const data: EvaluationsResponse = { library: "DeepEval", modes: [mode("offline"), mode("online")] };
+    const data = respond();
     vi.spyOn(api, "evaluations").mockResolvedValue(data);
     render(<Admin />);
 
@@ -104,7 +147,7 @@ describe("Admin", () => {
           }
         : m,
     );
-    vi.spyOn(api, "evaluations").mockResolvedValue({ library: "DeepEval", modes: [offline, online] });
+    vi.spyOn(api, "evaluations").mockResolvedValue({ ...respond(), modes: [offline, online] });
     render(<Admin />);
 
     expect(await screen.findByText("0.82")).toBeTruthy();
@@ -114,14 +157,16 @@ describe("Admin", () => {
 
     // Keyboard: focusing the chart reads the latest run; Home jumps to the first.
     const chart = screen.getByLabelText(/Faithfulness: 3 runs, latest 0\.82/);
+    // The chart's own live readout (the run panel has another status line).
+    const readout = () => screen.getAllByRole("status").find((el) => el.closest(".chart"));
     fireEvent.focus(chart);
-    expect(screen.getByRole("status").textContent).toContain("0.82");
+    expect(readout()?.textContent).toContain("0.82");
     fireEvent.keyDown(chart, { key: "Home" });
-    expect(screen.getByRole("status").textContent).toContain("0.70");
+    expect(readout()?.textContent).toContain("0.70");
 
     fireEvent.click(screen.getByRole("button", { name: "Show table" }));
     const rows = screen.getAllByRole("row");
-    expect(rows).toHaveLength(4); // header + 3 runs
+    expect(rows).toHaveLength(4); // header + 3 scores (no runs listed)
     expect(rows[3].textContent).toContain("0.82");
 
     // The view choice carries over to the other mode.
@@ -136,5 +181,103 @@ describe("Admin", () => {
     vi.spyOn(api, "evaluations").mockRejectedValue(new ApiError(403, "Admins only", null));
     render(<Admin />);
     expect(await screen.findByText("Admins only")).toBeTruthy();
+  });
+
+  it("starts a run after confirming the Gemini calls it may use", async () => {
+    vi.spyOn(api, "evaluations").mockResolvedValue(respond(control({ calls_today: 229 })));
+    const start = vi.spyOn(api, "startOfflineRun").mockResolvedValue(run({ status: "queued" }));
+    render(<Admin />);
+
+    expect(await screen.findByText("Gemini calls today: 229 of 350")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Run evaluation" }));
+    // 17 answers + 13 answerable x 8 judge calls.
+    expect(screen.getByText("121 Gemini calls")).toBeTruthy();
+    expect(screen.getByText(/121 of 350 left today/)).toBeTruthy();
+    expect(start).not.toHaveBeenCalled();
+
+    // Only one category: a smaller estimate, and the run is not charted.
+    fireEvent.click(screen.getByLabelText(/fact/));
+    fireEvent.click(screen.getByLabelText(/unanswerable/));
+    expect(screen.getByText("27 Gemini calls")).toBeTruthy();
+    expect(screen.getByText(/only whole-set runs go on the charts/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith(["multi_hop"]));
+  });
+
+  it("warns when a run would pass the run limit or today's budget", async () => {
+    vi.spyOn(api, "evaluations").mockResolvedValue(
+      respond(control({ calls_today: 300, max_calls_per_run: 100 })),
+    );
+    const start = vi.spyOn(api, "startOfflineRun").mockRejectedValue(
+      new ApiError(409, "An evaluation run is already in progress", null),
+    );
+    render(<Admin />);
+    fireEvent.click(await screen.findByRole("button", { name: "Run evaluation" }));
+    expect(screen.getByText(/A run stops at 100 calls/)).toBeTruthy();
+    expect(screen.getByText(/Only 50 calls are left today/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+    expect(await screen.findByText("An evaluation run is already in progress")).toBeTruthy();
+    expect(start).toHaveBeenCalledWith(null); // every category: the whole set
+  });
+
+  it("blocks runs when the evaluator is down or today's budget is used", async () => {
+    const evaluations = vi.spyOn(api, "evaluations").mockResolvedValue(respond(control({ available: false })));
+    render(<Admin />);
+    expect(await screen.findByText("The evaluator service is not running.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Run evaluation" }) as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+
+    evaluations.mockResolvedValue(respond(control({ calls_today: 350 })));
+    render(<Admin />);
+    expect(await screen.findByText("Today's Gemini budget for evaluation is used up.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Run evaluation" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows a running run's progress and resumes a stopped one", async () => {
+    const evaluations = vi
+      .spyOn(api, "evaluations")
+      .mockResolvedValue(respond(control({ runs: [run({ status: "running", cases_done: 5, chat_calls: 5, judge_calls: 32 })] })));
+    render(<Admin />);
+    expect(await screen.findByText(/Running · 5 of 17 cases · 37 Gemini calls/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Run evaluation" })).toBeNull();
+    cleanup();
+
+    const stopped = run({ status: "stopped", cases_done: 9, error: "Daily cap of 350 Gemini calls reached." });
+    evaluations.mockResolvedValue(respond(control({ runs: [stopped] })));
+    const resume = vi.spyOn(api, "resumeEvalRun").mockResolvedValue({ ...stopped, status: "queued" });
+    render(<Admin />);
+    expect(await screen.findByText(/Last run stopped at 9 of 17 cases: Daily cap/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    // 8 cases left, each at most 1 answer + 8 judge calls.
+    expect(screen.getByText("72 Gemini calls")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resume run" }));
+    await waitFor(() => expect(resume).toHaveBeenCalledWith("run-1"));
+  });
+
+  it("lists runs in the table view", async () => {
+    const imported = run({
+      imported: true,
+      cases_total: 33,
+      cases_done: 33,
+      chat_calls: 31,
+      judge_calls: 188,
+      summary: {
+        hit_rate: 0.97,
+        metrics: { answer_correctness: { mean: 0.71, n: 29 } },
+        correct_refusals: { count: 4, total: 4 },
+        false_refusals: { count: 6, total: 29 },
+        metric_errors: 1,
+      },
+    });
+    vi.spyOn(api, "evaluations").mockResolvedValue(
+      respond(control({ runs: [run({ id: "run-2", categories: ["multi_hop"] }), imported] })),
+    );
+    render(<Admin />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show table" }));
+    expect(screen.getByText("Runs")).toBeTruthy();
+    expect(screen.getByText("multi_hop")).toBeTruthy();
+    expect(screen.getByText("· imported")).toBeTruthy();
+    expect(screen.getByText("219")).toBeTruthy();
+    expect(screen.getByText("0.71")).toBeTruthy();
   });
 });

@@ -60,6 +60,9 @@ services:
       CANDIDATES_PER_QUERY: ${CANDIDATES_PER_QUERY:-30}
       CONTEXT_TOP_K: ${CONTEXT_TOP_K:-6}
       MIN_DENSE_SIMILARITY: ${MIN_DENSE_SIMILARITY:-0.45}
+      # Offline evaluation limits (the evaluator enforces the same two).
+      EVAL_MAX_CALLS_PER_RUN: ${EVAL_MAX_CALLS_PER_RUN:-300}
+      EVAL_DAILY_CALL_CAP: ${EVAL_DAILY_CALL_CAP:-350}
     volumes: *app-volumes
     depends_on: *app-deps
     healthcheck:
@@ -80,6 +83,31 @@ services:
       SPARSE_DOC_TOP_K: ${SPARSE_DOC_TOP_K:-0}
     volumes: *app-volumes
     depends_on: *app-deps
+
+  # Offline evaluation (DeepEval), started from the admin panel. Its own image: DeepEval's
+  # pins conflict with the backend's. It asks the app over HTTP as the eval user and holds
+  # the Gemini key for the judge; it never gets JWT_SECRET or the OpenAI key.
+  evaluator:
+    build:
+      context: ./services/evaluator
+      additional_contexts: {evaldata: ./eval}
+    environment:
+      DATABASE_URL: postgresql+psycopg://rag:${POSTGRES_PASSWORD:?set in .env}@db:5432/rag
+      REDIS_URL: redis://redis:6379/0
+      APP_URL: http://backend:8000
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Checked when a run starts, so the stack runs without them (CI uses fake providers).
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:?set in .env}
+      EVAL_JUDGE_MODEL: ${EVAL_JUDGE_MODEL:-}
+      EVAL_USER_EMAIL: ${EVAL_USER_EMAIL:-eval@example.org}
+      EVAL_USER_PASSWORD: ${EVAL_USER_PASSWORD:-}
+      EVAL_RPM: ${EVAL_RPM:-8}
+      EVAL_DAILY_CALL_CAP: ${EVAL_DAILY_CALL_CAP:-350}
+    volumes: ["eval-cache:/cache"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
 
   db:
     image: postgres:16
@@ -123,3 +151,4 @@ volumes:
   osdata:
   model-cache:
   uploads:
+  eval-cache:

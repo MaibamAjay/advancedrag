@@ -36,6 +36,16 @@ services:
     volumes:
       - ./services/backend:/app
 
+  evaluator:
+    command: ["sh", "-c", "uv sync --locked --no-dev --quiet && exec watchfiles --filter python 'celery -A evaluator.celery_app worker -Q eval --concurrency=1 --loglevel=info -n evaluator@%h' evaluator"]
+    environment:
+      WATCHFILES_FORCE_POLLING: "true"
+      # The dev eval user (also used by eval/run_eval.py).
+      EVAL_USER_PASSWORD: ${EVAL_USER_PASSWORD:-eval user password}
+    volumes:
+      - ./services/evaluator:/app
+      - ./eval:/data/eval:ro          # golden.jsonl edits apply on restart; results to import
+
   db:
     ports: ["127.0.0.1:5433:5432"]   # 5433: a native Postgres often owns 5432 on dev machines
 

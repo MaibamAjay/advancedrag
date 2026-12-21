@@ -3,9 +3,10 @@
 Upload your documents, ask questions, and get answers that cite the exact file and page.
 
 This repository is the base of an advanced RAG (retrieval-augmented generation) platform.
-One `docker compose up` starts seven containers. They cover sign-in (email/password,
+One `docker compose up` starts eight containers. They cover sign-in (email/password,
 Google, Microsoft), document ingestion with Docling, hybrid dense + sparse search in
-OpenSearch, and streamed answers with numbered citations.
+OpenSearch, streamed answers with numbered citations, and an offline evaluation that
+admins run from the admin panel.
 
 - Specification: [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md)
 - Decisions taken while building, with reasons: [docs/DECISIONS.md](docs/DECISIONS.md)
@@ -39,7 +40,8 @@ Compose network.
 | `worker` (Celery) | Ingestion: Docling parsing (with OCR), chunking, dense + sparse embedding, indexing |
 | `db` (Postgres 16) | Users, SSO identities, documents and their processing status |
 | `opensearch` (3.x) | Chunks with dense vectors (`knn_vector`) and sparse token weights (`rank_features`); hybrid query fused with RRF |
-| `redis` (7) | Job queue for the worker; login rate limits |
+| `redis` (7) | Job queues for the worker and the evaluator; login rate limits; the evaluation call budget |
+| `evaluator` (Celery + DeepEval) | Offline evaluation runs started from the admin panel: asks the app every golden question, scores the answers with DeepEval (Gemini as the judge) |
 
 **Ingestion.** An upload is saved to the `uploads` volume and queued. The worker then:
 1. converts the file with Docling (PDF with layout, tables and OCR; DOCX, PPTX, HTML,
@@ -183,7 +185,7 @@ next to each one.
 
 | File | Loaded | Contains |
 | --- | --- | --- |
-| `docker-compose.yml` | Always | All seven services, volumes, health checks, the environment each service gets. Only the proxy publishes a port (8080). |
+| `docker-compose.yml` | Always | All eight services, volumes, health checks, the environment each service gets. Only the proxy publishes a port (8080). |
 | `docker-compose.override.yml` | Automatically by `docker compose up` (development) | Bind mounts and hot reload, dependency sync at start, and localhost-only ports for the backend (8000), Postgres (5433), OpenSearch (9200) and Redis (6379). |
 | `docker-compose.prod.yml` | Only with `-f` (production) | Images from GHCR tagged with a commit SHA, restart policies, resource limits, the proxy on port 80, and production sizing: 1 API process and 1 worker container. |
 
@@ -231,6 +233,7 @@ npm run lint && npm run typecheck && npm test
 | `sample.pdf` | A 3-page employee handbook (regenerate with `python eval/make_sample.py`) |
 | `distractor.md` | A second document with overlapping vocabulary, so a "hit" means something |
 | `questions.jsonl` | 5 questions, each with the expected document, page, and answer notes |
+| `golden.jsonl` | 33 golden cases for the offline evaluation: reference answer and sources, with edge cases (distractor, multi-hop, paraphrase, typos, false premise, unanswerable) |
 
 ```sh
 python eval/run_eval.py               # options: --base-url, --email, --password, --k
@@ -255,8 +258,27 @@ two modes, scored with DeepEval:
 
 Each metric is a small chart of its score over time (shared 0–1 axis, hover or arrow keys
 for each run) with the latest value and the change since the previous run; **Show table**
-lists the same values. For now there are no runs, so every chart says "No runs yet"; the
-metrics are added step by step.
+lists the same values and the recent runs. Online scoring is not built yet.
+
+**Offline runs** start from the panel (**Run evaluation**) and run in the `evaluator`
+container. It asks the app every golden question as the eval user (`EVAL_USER_EMAIL`,
+`EVAL_USER_PASSWORD`; the dev override sets the password), then DeepEval scores each
+answer with Gemini as the judge (`EVAL_JUDGE_MODEL`, default `LLM_MODEL`). Pick the whole
+set or some categories; only whole-set runs go on the charts.
+
+Runs spend the Gemini free tier (about 500 requests a day, shared with the app), so:
+
+- the panel shows the estimated calls before a run starts (about 265 for the whole set:
+  one answer per case plus 8 judge calls per answerable case) and the calls used today;
+- one run at a time; a run stops at `EVAL_MAX_CALLS_PER_RUN` (300) and no run starts once
+  the evaluator has made `EVAL_DAILY_CALL_CAP` (350) calls that day (Pacific time, when
+  Gemini's quota resets); calls are paced to `EVAL_RPM` (8 per minute);
+- a run that stops (limit, daily cap, a Gemini 429, a restart) keeps what it scored and
+  can be **resumed**; judge replies are cached in the `eval-cache` volume, so a resumed or
+  repeated run never pays twice for the same prompt.
+
+An older results file from the standalone script can be imported (no Gemini calls):
+`docker compose exec evaluator python -m evaluator.import_results /data/eval/results/<file>.jsonl`.
 
 A user becomes an admin only from the command line (they must have signed in once):
 
@@ -266,17 +288,18 @@ docker compose exec backend python -m app.admin grant you@example.org   # also: 
 
 ## Continuous integration
 
-Four GitHub Actions workflows live in `.github/workflows/`:
+Five GitHub Actions workflows live in `.github/workflows/`:
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
 | `backend.yml` | Changes under `services/backend/` | uv (locked, cached), ruff, pytest against Postgres, Redis and OpenSearch service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
 | `frontend.yml` | Changes under `services/frontend/` | `npm ci`, lint (oxlint), type check, Vitest. On `main`: builds and pushes `rag-frontend`. |
+| `evaluator.yml` | Changes under `services/evaluator/` or `eval/golden.jsonl` | uv (locked), ruff, pytest (fakes only). On `main`: builds and pushes `rag-evaluator`. |
 | `e2e.yml` | Pull requests touching services, deploy, eval or Compose | Full stack with fake providers, real Docling on `eval/sample.pdf` (models cached between runs), `eval/e2e.py`. Logs are attached on failure. |
 | `slow-tests.yml` | Mondays and on demand | `pytest -m slow`: real Docling models, tokenizer, OCR |
 
 Pull requests run checks only. Images are pushed only after a merge to `main`, to
-`ghcr.io/<owner>/rag-{api,worker,frontend}:<commit-sha>`, never `latest`. Check the workflow
+`ghcr.io/<owner>/rag-{api,worker,frontend,evaluator}:<commit-sha>`, never `latest`. Check the workflow
 files locally with `make lint-workflows`.
 
 ## Deploying to production
@@ -348,6 +371,7 @@ services/backend/      FastAPI API and Celery worker (one uv project, one Docker
   migrations/          Alembic
   tests/               pytest (fixtures, fake OIDC provider)
 services/frontend/     React + TypeScript + Vite (Vitest tests next to the code)
+services/evaluator/    Offline evaluation worker (DeepEval; its own uv project and Dockerfile)
 deploy/nginx.conf      The proxy
 eval/                  Sample data, evaluation and end-to-end scripts
 .github/               CI workflows and the CI Compose override
