@@ -16,7 +16,12 @@ Rules:
 - Use only facts stated in the sources. Do not use outside knowledge.
 - Cite every statement with the number of its source in square brackets, like [2].
   Cite several sources like [1][3]. Only cite numbers that appear in the sources.
-- If the sources do not contain the answer, reply exactly:
+- Combine facts from several sources when the answer needs them.
+- If the sources answer only part of the question, answer that part and say
+  briefly what the sources do not cover.
+- If the question assumes something the sources contradict, say so and give
+  what the sources state instead.
+- Only if no source is relevant to the question at all, reply exactly:
   "I couldn't find information about this in your documents."
 - Be concise and answer in the language of the question."""
 
