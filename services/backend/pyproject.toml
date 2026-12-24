@@ -9,7 +9,7 @@ dependencies = [
     "authlib>=1.9.12",
     "celery[redis]>=5.7.0",
     "email-validator>=2.4.0",
-    "en-core-web-md",
+    "en-core-web-md==3.8.0",
     "fastapi>=0.168.3",
     "gibberish-detector>=0.1.1",
     "httpx>=0.29.0",
@@ -37,13 +37,21 @@ ingest = [
 ]
 
 [tool.uv.sources]
+en-core-web-md = { index = "spacy-models" }
 torch = [{ index = "pytorch-cpu" }]
 torchvision = [{ index = "pytorch-cpu" }]
-en-core-web-md = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl" }
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+# The spaCy model for Presidio. An index, not a wheel URL: uv would contact GitHub to check
+# the lockfile each time a dev container starts.
+[[tool.uv.index]]
+name = "spacy-models"
+url = "https://github.com/explosion/spacy-models/releases/expanded_assets/en_core_web_md-3.8.0"
+format = "flat"
 explicit = true
 
 [dependency-groups]

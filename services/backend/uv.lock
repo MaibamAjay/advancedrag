@@ -723,9 +723,10 @@ wheels = [
 [[package]]
 name = "en-core-web-md"
 version = "3.8.0"
-source = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl" }
+source = { registry = "https://github.com/explosion/spacy-models/releases/expanded_assets/en_core_web_md-3.8.0" }
+sdist = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0.tar.gz" }
 wheels = [
-    { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl", hash = "sha256:5e6329fe3fecedb1d1a02c3ea2172ee0fede6cea6e4aefb6a02d832dba78a310" },
+    { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl" },
 ]
 
 [[package]]
@@ -2135,7 +2136,7 @@ requires-dist = [
     { name = "celery", extras = ["redis"], specifier = ">=5.7.0" },
     { name = "docling", marker = "extra == 'ingest'", specifier = ">=2.159.1" },
     { name = "email-validator", specifier = ">=2.4.0" },
-    { name = "en-core-web-md", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl" },
+    { name = "en-core-web-md", specifier = "==3.8.0", index = "https://github.com/explosion/spacy-models/releases/expanded_assets/en_core_web_md-3.8.0" },
     { name = "fastapi", specifier = ">=0.168.3" },
     { name = "gibberish-detector", specifier = ">=0.1.1" },
     { name = "httpx", specifier = ">=0.29.0" },
