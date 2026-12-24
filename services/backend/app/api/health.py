@@ -24,6 +24,7 @@ class HealthChecks(BaseModel):
     opensearch: CheckResult
     search_index: CheckResult  # chunk index alias and RRF pipeline exist
     models: CheckResult  # both embedding models loaded
+    guardrails: CheckResult  # gibberish, PII and prompt injection models loaded
 
 
 class HealthResponse(BaseModel):

@@ -129,6 +129,31 @@ describe("Chat", () => {
     });
   });
 
+  it("shows why a question was blocked, and what was hidden from the model", async () => {
+    const base = { citations: [], reranked: false, timings: { encode: 0, search: 0, generation: 0 } };
+    const message = "Please ask a full question.";
+    const replies = [
+      { ...base, answer: message, no_answer: true, guardrail: { guard: "prompt_validation", message }, masked_pii: [] },
+      { ...base, answer: "In May.", no_answer: false, guardrail: null, masked_pii: ["PERSON", "EMAIL_ADDRESS"] },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(`event: done\ndata: ${JSON.stringify(replies.shift())}\n\n`)),
+    );
+    render(<Chat documents={[doc("doc-a", "lease.pdf", 2)]} onDocumentsChanged={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /^lease\.pdf/ }));
+    const box = screen.getByLabelText("Ask a question about your documents");
+
+    fireEvent.change(box, { target: { value: "asdf" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(await screen.findByText("Check your question")).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
+
+    fireEvent.change(box, { target: { value: "When did Dana sign?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(await screen.findByText("Hidden from the language model: names, email addresses.")).toBeTruthy();
+  });
+
   it("cannot ask before a document is ready", () => {
     render(<Chat documents={[doc("doc-c", "new.pdf", null, "processing")]} onDocumentsChanged={() => {}} />);
     const box = screen.getByLabelText("Ask a question about your documents") as HTMLTextAreaElement;

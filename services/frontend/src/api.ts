@@ -71,11 +71,15 @@ export interface Citation {
   snippet: string;
 }
 
+export type GuardName = "prompt_validation" | "pii" | "prompt_injection" | "topical";
+
 export interface ChatResponse {
   answer: string;
   citations: Citation[];
   reranked: boolean;
-  no_answer: boolean;
+  no_answer: boolean; // nothing was generated: no relevant source, or a guardrail blocked it
+  guardrail?: { guard: GuardName; message: string } | null; // the check that blocked the question
+  masked_pii?: string[]; // personal data hidden from the language model, e.g. "PERSON"
   timings: { encode: number; search: number; generation: number };
 }
 

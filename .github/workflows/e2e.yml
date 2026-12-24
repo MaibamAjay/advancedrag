@@ -43,6 +43,8 @@ jobs:
           set_env EMBEDDING_PROVIDER fake
           # Hash-based fake vectors are far less similar than real embeddings.
           set_env MIN_DENSE_SIMILARITY 0.1
+          set_env TOPIC_MIN_SIMILARITY 0.1
+          set_env PROMPT_GUARD_PROVIDER fake  # the real model is gated
 
       # Docling's layout models (a few hundred MB) are downloaded on the first PDF.
       - name: Cache Docling models

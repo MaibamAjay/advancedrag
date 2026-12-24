@@ -8,6 +8,7 @@ import {
   DocumentInfo,
   DocumentStatus,
   pagesLabel,
+  GuardName,
   streamChat,
 } from "../api";
 import { BRAND } from "../brand";
@@ -28,6 +29,19 @@ const SIDEBAR_STATUS: Record<DocumentStatus, string> = {
   processing: "Processing",
   ready: "Indexed",
   failed: "Failed",
+};
+
+const GUARD_STATUS: Record<GuardName, string> = {
+  prompt_validation: "Check your question",
+  pii: "Personal data blocked",
+  prompt_injection: "Blocked",
+  topical: "Off topic",
+};
+
+const PII_LABELS: Record<string, string> = {
+  PERSON: "names",
+  EMAIL_ADDRESS: "email addresses",
+  PHONE_NUMBER: "phone numbers",
 };
 
 /** Turn "[2]" markers into links to the matching citation (shown in the references panel). */
@@ -100,6 +114,7 @@ function pageCount(doc: DocumentInfo): string | null {
 function answerStatus(t: Turn): string {
   if (t.error) return "Failed";
   if (!t.response) return "Answering…";
+  if (t.response.guardrail) return GUARD_STATUS[t.response.guardrail.guard];
   if (t.response.no_answer) return "Not in your documents";
   const n = t.response.citations.length;
   if (n === 0) return "No sources";
@@ -275,6 +290,11 @@ export default function Chat({ documents, onDocumentsChanged }: Props) {
                       ? renderAnswer(t.answer, t.id, t.response?.citations ?? [], showSources)
                       : !t.error && "…"}
                   </div>
+                  {!!t.response?.masked_pii?.length && (
+                    <p className="app-muted">
+                      Hidden from the language model: {t.response.masked_pii.map((e) => PII_LABELS[e] ?? e).join(", ")}.
+                    </p>
+                  )}
                   {t.error && (
                     <p className="app-error" role="alert">
                       {t.error}

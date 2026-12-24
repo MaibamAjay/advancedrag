@@ -9,12 +9,15 @@ dependencies = [
     "authlib>=1.9.12",
     "celery[redis]>=5.7.0",
     "email-validator>=2.4.0",
+    "en-core-web-md",
     "fastapi>=0.168.3",
+    "gibberish-detector>=0.1.1",
     "httpx>=0.29.0",
     "httpx2>=2.18.1",
     "itsdangerous>=2.2.0",
     "openai>=3.73.0",
     "opensearch-py[async]>=3.2.0",
+    "presidio-analyzer>=2.2.366",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
     "pyjwt>=2.15.1",
@@ -36,6 +39,7 @@ ingest = [
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu" }]
 torchvision = [{ index = "pytorch-cpu" }]
+en-core-web-md = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl" }
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

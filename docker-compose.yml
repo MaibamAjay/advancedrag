@@ -17,6 +17,10 @@ x-app-env: &app-env
   DENSE_DIM: ${DENSE_DIM:-768}
   SPARSE_MODEL: ${SPARSE_MODEL:-opensearch-project/opensearch-neural-sparse-encoding-doc-v3-distill}
   RRF_K: ${RRF_K:-60}
+  # The worker uses Gemini (never OpenAI) to write sample questions for the topical guardrail.
+  LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+  LLM_MODEL: ${LLM_MODEL:?set in .env}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
 
 x-app-volumes: &app-volumes
   - uploads:/data/uploads
@@ -43,9 +47,6 @@ services:
       <<: *app-env
       # Only the key for LLM_PROVIDER is required; the backend refuses to start without it.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
-      LLM_MODEL: ${LLM_MODEL:?set in .env}
       JWT_SECRET: ${JWT_SECRET:?set in .env}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -60,6 +61,14 @@ services:
       CANDIDATES_PER_QUERY: ${CANDIDATES_PER_QUERY:-30}
       CONTEXT_TOP_K: ${CONTEXT_TOP_K:-6}
       MIN_DENSE_SIMILARITY: ${MIN_DENSE_SIMILARITY:-0.45}
+      GIBBERISH_MAX_SCORE: ${GIBBERISH_MAX_SCORE:-3.6}
+      PII_MIN_SCORE: ${PII_MIN_SCORE:-0.4}
+      TOPIC_MIN_SIMILARITY: ${TOPIC_MIN_SIMILARITY:-0.5}
+      PROMPT_GUARD_PROVIDER: ${PROMPT_GUARD_PROVIDER:-local}
+      PROMPT_GUARD_MODEL: ${PROMPT_GUARD_MODEL:-meta-llama/Llama-Prompt-Guard-2-22M}
+      PROMPT_GUARD_SAFE_MAX: ${PROMPT_GUARD_SAFE_MAX:-0.45}
+      PROMPT_GUARD_BLOCK_MIN: ${PROMPT_GUARD_BLOCK_MIN:-0.75}
+      HF_TOKEN: ${HF_TOKEN:-}
       # Offline evaluation limits (the evaluator enforces the same two).
       EVAL_MAX_CALLS_PER_RUN: ${EVAL_MAX_CALLS_PER_RUN:-300}
       EVAL_DAILY_CALL_CAP: ${EVAL_DAILY_CALL_CAP:-350}

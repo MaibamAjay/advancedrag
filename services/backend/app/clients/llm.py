@@ -12,6 +12,7 @@ from typing import Protocol
 
 import httpx2
 from openai import AsyncOpenAI, OpenAIError
+from pydantic import SecretStr
 
 from app.config import ApiSettings
 
@@ -151,17 +152,16 @@ class FakeLLM:
             yield word + " "
 
 
+def make_gemini(api_key: SecretStr, model: str, timeout_s: float) -> ChatCompletionsLLM:
+    return ChatCompletionsLLM(api_key.get_secret_value(), model, GEMINI_BASE_URL, timeout_s)
+
+
 def make_llm(settings: ApiSettings) -> LLMClient:
     if settings.llm_provider == "fake":
         return FakeLLM()
     if settings.llm_provider == "gemini":
         assert settings.gemini_api_key is not None  # enforced by ApiSettings
-        return ChatCompletionsLLM(
-            settings.gemini_api_key.get_secret_value(),
-            settings.llm_model,
-            GEMINI_BASE_URL,
-            settings.llm_timeout_s,
-        )
+        return make_gemini(settings.gemini_api_key, settings.llm_model, settings.llm_timeout_s)
     assert settings.openai_api_key is not None  # enforced by ApiSettings
     return OpenAILLM(
         settings.openai_api_key.get_secret_value(), settings.llm_model, settings.llm_timeout_s

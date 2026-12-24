@@ -70,13 +70,24 @@ export default function Privacy() {
           <h2>What leaves this server</h2>
           <ul>
             <li>
-              <strong>Embeddings</strong> are computed on this server. Your documents are not sent anywhere to be
-              indexed.
+              <strong>Embeddings</strong> are computed on this server.
+            </li>
+            <li>
+              <strong>Sample questions</strong> are written once for each document you upload, by the same external
+              language model that writes the answers. For this, the text of the document's sections is sent to that
+              service. The questions are used to recognise what your documents are about.
+            </li>
+            <li>
+              <strong>Checks on your questions</strong> run on this server first. Names, email addresses and phone
+              numbers that we recognise in a question are hidden before it is sent, and a question with a card, bank
+              account or government ID number is not sent at all. Detection is automatic and can miss some. Personal
+              data inside your documents is not hidden.
             </li>
             <li>
               <strong>Answers</strong> are written by an external language model, currently Google Gemini. When you
               ask a question, the question and the few passages from your documents that best match it are sent to
-              that service. Whole files are never sent. If no passage is relevant enough, nothing is sent.
+              that service. If no passage is relevant enough, they are not sent. A question that looks like an attempt
+              to manipulate the assistant may also be sent there for a second check.
             </li>
             <li>
               The language model provider handles that data under its own terms. On free plans, providers may use

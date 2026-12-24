@@ -23,6 +23,7 @@ from app.clients.redis import make_async_redis
 from app.config import ApiSettings, get_api_settings
 from app.db.engine import make_async_engine
 from app.db.session import make_sessionmaker
+from app.guardrails.service import Guardrails, load_guardrails
 from app.logs import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.rag.embeddings import Encoders, load_encoders
@@ -64,6 +65,24 @@ async def _load_models(app: FastAPI, settings: ApiSettings) -> None:
     app.state.encoders = encoders
     logger.info("embedding models loaded (%s)", settings.embedding_provider)
 
+    if app.state.guardrails is not None:  # passed to create_app
+        return
+    # Chat answers 503 without its guardrails (never unchecked); the rest of the app works.
+    try:
+        app.state.guardrails = await asyncio.to_thread(load_guardrails, settings)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.critical(
+            "could not load the guardrails; chat is disabled. %s is a gated model: request access "
+            "on Hugging Face and set HF_TOKEN, or set PROMPT_GUARD_PROVIDER=off to run without "
+            "the prompt injection check",
+            settings.prompt_guard_model,
+            exc_info=True,
+        )
+        return
+    logger.info("guardrails loaded (prompt guard: %s)", settings.prompt_guard_provider)
+
 
 def create_app(
     settings: ApiSettings | None = None,
@@ -71,6 +90,7 @@ def create_app(
     oauth_transport: httpx2.AsyncBaseTransport | None = None,
     job_queue: JobQueue | None = None,
     llm: LLMClient | None = None,
+    guardrails: Guardrails | None = None,
 ) -> FastAPI:
     settings = settings or get_api_settings()
     configure_logging(settings.log_level)
@@ -100,12 +120,17 @@ def create_app(
             if app.state.encoders is None:
                 raise RuntimeError("embedding models still loading")
 
+        async def check_guardrails() -> None:
+            if app.state.guardrails is None:
+                raise RuntimeError("guardrails not loaded")
+
         probes: dict[str, Probe] = {
             "db": check_db,
             "redis": check_redis,
             "opensearch": check_opensearch,
             "search_index": check_search_index,
             "models": check_models,
+            "guardrails": check_guardrails,
         }
         app.state.engine = engine
         app.state.sessionmaker = make_sessionmaker(engine)
@@ -115,6 +140,7 @@ def create_app(
         app.state.job_queue = job_queue or CeleryJobQueue(settings.redis_url)
         app.state.probes = probes
         app.state.encoders = None
+        app.state.guardrails = guardrails
 
         # Index, alias and pipeline; refuses to start on a vector dimension mismatch.
         await ensure_search(opensearch, settings)

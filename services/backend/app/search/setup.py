@@ -1,4 +1,4 @@
-"""Create the chunk index, its alias and the hybrid RRF search pipeline if missing.
+"""Create the chunk and topic indexes, their aliases and the hybrid RRF pipeline if missing.
 
 The app reads and writes through the alias (`chunks`), never the physical index
 (`chunks_v1`). A mapping change means a new `chunks_v2` index, a reindex, then
@@ -61,6 +61,24 @@ def index_body(settings: CommonSettings) -> dict[str, Any]:
     }
 
 
+def topics_index_body(settings: CommonSettings) -> dict[str, Any]:
+    """Sample questions per document topic: what the topical guardrail compares against."""
+    properties = index_body(settings)["mappings"]["properties"]
+    return {
+        "settings": index_body(settings)["settings"],
+        "mappings": {
+            "dynamic": "strict",
+            "properties": {
+                "document_id": properties["document_id"],
+                "owner_id": properties["owner_id"],
+                "topic": {"type": "text"},
+                "question": {"type": "text"},
+                "dense_embedding": properties["dense_embedding"],
+            },
+        },
+    }
+
+
 def pipeline_body(settings: CommonSettings) -> dict[str, Any]:
     return {
         "description": "Hybrid search: fuse dense (knn) and sparse (neural_sparse) with RRF",
@@ -81,19 +99,24 @@ async def _mapped_dense_dim(client: AsyncOpenSearch, alias: str) -> int:
     raise SearchSetupError(f"alias {alias!r} points to no index")
 
 
-async def ensure_search(client: AsyncOpenSearch, settings: CommonSettings) -> None:
-    """Idempotent: create what is missing, update the pipeline, check the vector dimension."""
-    alias = settings.opensearch_index
+async def _ensure_index(client: AsyncOpenSearch, alias: str, body: dict[str, Any]) -> None:
     if not await client.indices.exists_alias(name=alias):
         index = physical_index(alias)
         try:
-            await client.indices.create(index=index, body=index_body(settings))
+            await client.indices.create(index=index, body=body)
             logger.info("created index %s", index)
         except RequestError as exc:
             if exc.error != "resource_already_exists_exception":
                 raise
         await client.indices.put_alias(index=index, name=alias)
         logger.info("alias %s -> %s", alias, index)
+
+
+async def ensure_search(client: AsyncOpenSearch, settings: CommonSettings) -> None:
+    """Idempotent: create what is missing, update the pipeline, check the vector dimension."""
+    alias = settings.opensearch_index
+    await _ensure_index(client, alias, index_body(settings))
+    await _ensure_index(client, settings.topics_index, topics_index_body(settings))
 
     # PUT is an upsert, so a changed RRF_K takes effect on restart.
     await client.transport.perform_request(
@@ -111,8 +134,9 @@ async def ensure_search(client: AsyncOpenSearch, settings: CommonSettings) -> No
 
 async def check_search_ready(client: AsyncOpenSearch, settings: CommonSettings) -> None:
     """Raise unless the alias and the search pipeline exist (used by /api/health)."""
-    if not await client.indices.exists_alias(name=settings.opensearch_index):
-        raise SearchSetupError("chunk index alias missing")
+    for alias in (settings.opensearch_index, settings.topics_index):
+        if not await client.indices.exists_alias(name=alias):
+            raise SearchSetupError(f"index alias {alias} missing")
     try:
         await client.transport.perform_request(
             "GET", f"/_search/pipeline/{settings.opensearch_pipeline}"

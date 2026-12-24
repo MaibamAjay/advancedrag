@@ -1,7 +1,10 @@
 """POST /api/chat: question -> answer with citations; Server-Sent Events when stream=true.
 
-Pipeline: rewrite hook -> encode (dense + sparse, off the event loop) -> hybrid search
-with RRF -> rerank hook -> no-answer guard -> generate -> citations.
+Pipeline: input guardrails (typing, PII, prompt injection) -> rewrite hook -> encode (dense +
+sparse, off the event loop) -> hybrid search with RRF -> rerank hook -> topical guardrail and
+no-answer guard -> generate -> citations.
+
+A blocked question gets a normal response with `guardrail` set and no generated answer.
 """
 
 import asyncio
@@ -17,12 +20,16 @@ from fastapi.responses import StreamingResponse
 from opensearchpy import AsyncOpenSearch
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import CurrentUser, SettingsDep
 from app.clients.llm import LLMClient, LLMError
 from app.config import ApiSettings
 from app.db.models import Document
 from app.db.session import SessionDep
+from app.guardrails.base import Block, GuardName
+from app.guardrails.service import Checked, Guardrails
+from app.guardrails.topical import OFF_TOPIC, topic_similarity
 from app.logs import request_id_var
 from app.rag.embeddings import Encoders
 from app.rag.generation import NO_ANSWER, build_prompt, citations_for
@@ -84,24 +91,42 @@ class DebugChunk(BaseModel):
     text: str
 
 
+class GuardrailResult(BaseModel):
+    guard: GuardName
+    message: str
+
+
 class ChatResponse(BaseModel):
     answer: str
     citations: list[Citation]
     reranked: bool
-    no_answer: bool
+    no_answer: bool  # nothing was generated: no relevant source, or a guardrail blocked it
+    guardrail: GuardrailResult | None = None  # the check that blocked the question
+    masked_pii: list[str] = []  # entity types hidden from the language model
     timings: Timings
     debug: list[DebugChunk] | None = None
 
 
 @dataclass
 class Retrieval:
-    question: str
+    question: str  # as the language model sees it: PII masked
     chunks: list[RetrievedChunk]
     reranked: bool
     no_answer: bool
     encode_ms: float
     search_ms: float
     debug: list[DebugChunk] | None = field(default=None)
+    block: Block | None = None
+    masked: tuple[str, ...] = ()
+
+    @property
+    def refusal(self) -> str:
+        """The reply when no_answer is true."""
+        return self.block.message if self.block else NO_ANSWER
+
+
+def _blocked(checked: Checked) -> Retrieval:
+    return Retrieval(checked.text, [], False, True, 0.0, 0.0, block=checked.block)
 
 
 def _ms(start: float) -> float:
@@ -109,24 +134,40 @@ def _ms(start: float) -> float:
 
 
 async def _retrieve(
-    request: Request, settings: ApiSettings, owner_id: uuid.UUID, body: ChatRequest
+    request: Request,
+    settings: ApiSettings,
+    session: AsyncSession,
+    owner_id: uuid.UUID,
+    body: ChatRequest,
 ) -> Retrieval:
     state = request.app.state
     encoders: Encoders | None = state.encoders
     if encoders is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Models are still loading")
+    guardrails: Guardrails | None = state.guardrails
+    if guardrails is None:  # never answer an unchecked question
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Safety checks are not available yet"
+        )
     rewriter: QueryRewriter = state.query_rewriter
     reranker: Reranker = state.reranker
     search: AsyncOpenSearch = state.opensearch
     index = settings.opensearch_index
 
+    checked = await guardrails.check(body.question.strip(), state.llm)
+    if checked.block:
+        return _blocked(checked)
+
+    # Search is local, so it uses the question as typed: a masked name could not be found.
     question = rewriter.rewrite(body.question.strip())
 
     start = time.perf_counter()
     # CPU-bound: run in the thread pool, never on the event loop.
-    vector, tokens = await asyncio.gather(
+    vector, tokens, topic_vectors = await asyncio.gather(
         asyncio.to_thread(encoders.dense.encode_query, question),
         asyncio.to_thread(encoders.sparse.encode_query, question),
+        # Compared with other questions, not passages: no query prefix.
+        asyncio.to_thread(encoders.dense.encode_documents, [question]),
     )
     encode_ms = _ms(start)
 
@@ -139,14 +180,20 @@ async def _retrieve(
         candidates=settings.candidates_per_query,
         document_id=body.document_id,
     )
-    chunks, similarity = await asyncio.gather(
+    chunks, similarity, topic = await asyncio.gather(
         hybrid_search(search, index, settings.opensearch_pipeline, query),
         best_dense_similarity(search, index, vector, owner_id, body.document_id),
+        topic_similarity(
+            session, search, settings.topics_index, topic_vectors[0], owner_id, body.document_id
+        ),
     )
     search_ms = _ms(start)
 
     chunks = await reranker.rerank(question, chunks)
-    no_answer = not chunks or similarity is None or similarity < settings.min_dense_similarity
+    off_topic = topic is not None and topic < settings.topic_min_similarity
+    no_answer = (
+        off_topic or not chunks or similarity is None or similarity < settings.min_dense_similarity
+    )
 
     debug = None
     if body.debug and chunks:
@@ -181,12 +228,24 @@ async def _retrieve(
         ]
 
     logger.info(
-        "retrieved %d chunks (best similarity %s, no_answer=%s)",
+        "retrieved %d chunks (best similarity %s, topic similarity %s, off_topic=%s, no_answer=%s)",
         len(chunks),
         None if similarity is None else round(similarity, 3),
+        None if topic is None else round(topic, 3),
+        off_topic,
         no_answer,
     )
-    return Retrieval(question, chunks, reranker.reranked, no_answer, encode_ms, search_ms, debug)
+    return Retrieval(
+        checked.text,
+        chunks,
+        reranker.reranked,
+        no_answer,
+        encode_ms,
+        search_ms,
+        debug,
+        OFF_TOPIC if off_topic else None,
+        checked.masked,
+    )
 
 
 def _response(r: Retrieval, answer: str, generation_ms: float) -> ChatResponse:
@@ -206,6 +265,10 @@ def _response(r: Retrieval, answer: str, generation_ms: float) -> ChatResponse:
         ],
         reranked=r.reranked,
         no_answer=r.no_answer,
+        guardrail=GuardrailResult(guard=r.block.guard, message=r.block.message)
+        if r.block
+        else None,
+        masked_pii=list(r.masked),
         timings=Timings(encode=r.encode_ms, search=r.search_ms, generation=generation_ms),
         debug=r.debug,
     )
@@ -219,8 +282,8 @@ async def _stream(r: Retrieval, llm: LLMClient) -> AsyncIterator[str]:
     """Events: `token` {text} ... then `done` (the full ChatResponse) or `error` {detail}."""
     start = time.perf_counter()
     if r.no_answer:
-        yield _sse("token", {"text": NO_ANSWER})
-        yield _sse("done", _response(r, NO_ANSWER, 0.0).model_dump(mode="json"))
+        yield _sse("token", {"text": r.refusal})
+        yield _sse("done", _response(r, r.refusal, 0.0).model_dump(mode="json"))
         return
     instructions, prompt = build_prompt(r.question, r.chunks)
     parts: list[str] = []
@@ -253,8 +316,14 @@ async def chat(
         )
         if owned is None:  # another user's document is "not found", never "forbidden"
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
-    retrieval = await _retrieve(request, settings, user.id, body)
     llm: LLMClient = request.app.state.llm
+    try:
+        retrieval = await _retrieve(request, settings, session, user.id, body)
+    except LLMError as exc:  # the injection check needed a second opinion
+        logger.error("guardrail llm call failed: %s", exc)
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "The language model is unavailable"
+        ) from None
 
     if body.stream:
         return StreamingResponse(
@@ -263,8 +332,8 @@ async def chat(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    if retrieval.no_answer:  # nothing relevant: answer without calling the model
-        return _response(retrieval, NO_ANSWER, 0.0)
+    if retrieval.no_answer:  # nothing relevant, or blocked: reply without calling the model
+        return _response(retrieval, retrieval.refusal, 0.0)
     instructions, prompt = build_prompt(retrieval.question, retrieval.chunks)
     start = time.perf_counter()
     try:

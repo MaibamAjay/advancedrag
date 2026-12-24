@@ -37,6 +37,7 @@ NAMING_CONVENTION = {
 
 SSO_PROVIDERS = ("google", "microsoft")
 DOCUMENT_STATUSES = ("queued", "processing", "ready", "failed")
+TOPIC_STATUSES = ("pending", "ready", "failed")
 EVAL_MODES = ("offline", "online")
 # stopped: out of budget or quota, or the evaluator restarted; it can be resumed.
 EVAL_RUN_STATUSES = ("queued", "running", "succeeded", "stopped", "failed")
@@ -97,6 +98,7 @@ class Document(Base):
         # Re-uploads of the same file by the same user are detected.
         UniqueConstraint("owner_id", "sha256", name="uq_documents_owner_id_sha256"),
         CheckConstraint(_in("status", DOCUMENT_STATUSES), name="status"),
+        CheckConstraint(_in("topic_status", TOPIC_STATUSES), name="topic_status"),
         Index("ix_documents_owner_id_created_at", "owner_id", "created_at"),
     )
 
@@ -111,6 +113,8 @@ class Document(Base):
     error: Mapped[str | None] = mapped_column(Text)
     page_count: Mapped[int | None] = mapped_column(Integer)
     chunk_count: Mapped[int | None] = mapped_column(Integer)
+    # Sample questions for the topical guardrail; null: ingested before it existed.
+    topic_status: Mapped[str | None] = mapped_column(String(20))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

@@ -49,7 +49,27 @@ Compose network.
 2. builds structure-aware chunks (one section, list or table each) and splits them to at
    most 512 tokens;
 3. embeds each chunk with `BAAI/bge-base-en-v1.5` (dense) and the OpenSearch neural sparse
-   model, then indexes it.
+   model, then indexes it;
+4. in a second job, asks Gemini for two sample questions per topic (section) and indexes their
+   embeddings. The document can already be used while this runs.
+
+**Guardrails.** Every question is checked first, on this server:
+
+| Check | How | Result |
+| --- | --- | --- |
+| Prompt validation | Markov-chain gibberish detector, keyboard runs, too-short prompts | Blocked |
+| PII | Microsoft Presidio | Names, emails and phone numbers are masked for the LLM; card, bank and government ID numbers are blocked |
+| Prompt injection | Llama Prompt Guard 2 (22M) | Up to 45% safe, above 75% blocked, between: Gemini gives a second opinion |
+| Topical | Question compared with the sample questions of the documents | Off-topic questions are blocked |
+
+Prompt Guard 2 is a gated model: accept Meta's licence on
+[its page](https://huggingface.co/meta-llama/Llama-Prompt-Guard-2-22M), then set `HF_TOKEN` in
+`.env`. Until it loads, chat answers 503 and `/api/health` reports `guardrails: error`. To run
+without this one check, set `PROMPT_GUARD_PROVIDER=off`.
+
+Documents uploaded before the guardrails have no sample questions, so the topical check skips
+them. Write them with `docker compose exec worker python -m app.worker.topics` (one Gemini call
+per 10 topics).
 
 **Questions.** The question is encoded with both models, and one OpenSearch `hybrid` query
 fuses the dense and sparse results with RRF, always filtered to the asking user's own
@@ -138,6 +158,9 @@ and names the variable. The most important ones:
 | `DOCLING_OCR` | OCR for scanned PDF pages (slower on CPU) |
 | `CHUNK_MAX_TOKENS`, `CHUNK_OVERLAP_TOKENS` | Chunk size limit (512) and overlap (0) |
 | `CANDIDATES_PER_QUERY`, `RRF_K`, `CONTEXT_TOP_K` | Retrieval: candidates per sub-query (30), RRF constant (60), chunks sent to the LLM (6) |
+| `HF_TOKEN` | Hugging Face token with access to Llama Prompt Guard 2 |
+| `PROMPT_GUARD_PROVIDER` | `local`, `fake` (tests) or `off` |
+| `TOPIC_MIN_SIMILARITY` | Topical guardrail: below this similarity to every sample question, block (0.5) |
 | `MIN_DENSE_SIMILARITY` | No-answer guard: below this cosine similarity, answer "not in your documents" (0.45) |
 | `MAX_UPLOAD_MB`, `MAX_PAGES` | Upload limits (50 MB, 500 pages) |
 

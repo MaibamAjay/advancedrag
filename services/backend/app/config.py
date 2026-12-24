@@ -50,6 +50,11 @@ class CommonSettings(DatabaseSettings):
     rrf_k: int = Field(default=60, gt=0)
 
     @property
+    def topics_index(self) -> str:
+        """Alias of the sample questions' index (topical guardrail)."""
+        return f"{self.opensearch_index}_topics"
+
+    @property
     def is_production(self) -> bool:
         return self.app_env == "production"
 
@@ -83,6 +88,17 @@ class ApiSettings(CommonSettings):
     min_dense_similarity: float = Field(default=0.45, ge=-1.0, le=1.0)
     llm_timeout_s: float = Field(default=60.0, gt=0)
 
+    # Guardrails (app/guardrails)
+    gibberish_max_score: float = Field(default=3.6, gt=0)  # Markov score; higher is stranger
+    pii_min_score: float = Field(default=0.4, ge=0, le=1)  # Presidio confidence
+    topic_min_similarity: float = Field(default=0.5, ge=-1, le=1)
+    prompt_guard_provider: Literal["local", "fake", "off"] = "local"
+    prompt_guard_model: str = "meta-llama/Llama-Prompt-Guard-2-22M"
+    # Up to safe_max: safe. Above block_min: blocked. Between: the LLM gives a second opinion.
+    prompt_guard_safe_max: float = Field(default=0.45, ge=0, le=1)
+    prompt_guard_block_min: float = Field(default=0.75, ge=0, le=1)
+    hf_token: SecretStr | None = None  # Prompt Guard is a gated model
+
     # Offline evaluation runs (the evaluator service enforces the same two limits)
     eval_max_calls_per_run: int = Field(default=300, gt=0)
     eval_daily_call_cap: int = Field(default=350, ge=0)  # Gemini calls per Pacific-time day
@@ -112,6 +128,12 @@ class ApiSettings(CommonSettings):
                 raise ValueError(f"{name} is required when LLM_PROVIDER={self.llm_provider}")
         return self
 
+    @model_validator(mode="after")
+    def _guard_limits_in_order(self) -> "ApiSettings":
+        if self.prompt_guard_safe_max > self.prompt_guard_block_min:
+            raise ValueError("PROMPT_GUARD_SAFE_MAX must not be above PROMPT_GUARD_BLOCK_MIN")
+        return self
+
 
 class WorkerSettings(CommonSettings):
     """Settings for the Celery ingestion worker."""
@@ -124,6 +146,16 @@ class WorkerSettings(CommonSettings):
     chunk_overlap_tokens: int = Field(default=0, ge=0)
     embed_batch_size: int = Field(default=32, gt=0)
     sparse_doc_top_k: int = Field(default=0, ge=0)  # 0 = keep every token
+
+    # Sample questions per topic (app/worker/topics.py). Only Gemini or fake: the worker never
+    # receives OPENAI_API_KEY. Without a key, documents work but have no topical guardrail.
+    llm_provider: Literal["openai", "gemini", "fake"] = "openai"
+    llm_model: str = ""
+    gemini_api_key: SecretStr | None = None
+    llm_timeout_s: float = Field(default=60.0, gt=0)
+    topic_batch_size: int = Field(default=10, gt=0)  # topics per LLM call
+    topic_max_topics: int = Field(default=150, gt=0)  # per document: at most 15 calls
+    topic_max_chars: int = Field(default=4000, gt=0)
 
     @model_validator(mode="after")
     def _overlap_smaller_than_chunk(self) -> "WorkerSettings":

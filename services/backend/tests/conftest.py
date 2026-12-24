@@ -63,6 +63,8 @@ _TEST_ENV = {
     "PUBLIC_BASE_URL": "http://localhost:8080",
     # Fake encoders give lower similarities than BGE; see tests/test_chat_api.py.
     "MIN_DENSE_SIMILARITY": "0.2",
+    "TOPIC_MIN_SIMILARITY": "0.5",
+    "PROMPT_GUARD_PROVIDER": "fake",  # the real model is gated and large
 }
 # Tests always use the test database and search index, whatever the shell says.
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
@@ -136,9 +138,9 @@ def clean_search() -> Iterator[None]:
         pytest.skip("OpenSearch not reachable for tests; start the stack")
 
     def drop() -> None:
-        client.indices.delete(
-            index=physical_index(os.environ["OPENSEARCH_INDEX"]), ignore_unavailable=True
-        )
+        alias = os.environ["OPENSEARCH_INDEX"]
+        for index in (physical_index(alias), physical_index(f"{alias}_topics")):
+            client.indices.delete(index=index, ignore_unavailable=True)
         client.transport.perform_request(
             "DELETE",
             f"/_search/pipeline/{os.environ['OPENSEARCH_PIPELINE']}",
@@ -187,6 +189,15 @@ def fake_oidc() -> "FakeOidcProvider":
     return FakeOidcProvider()
 
 
+@pytest.fixture(scope="session")
+def guardrails() -> "Guardrails":
+    """Real Markov, Presidio and spaCy models with the fake Prompt Guard, loaded once."""
+    from app.config import ApiSettings
+    from app.guardrails.service import load_guardrails
+
+    return load_guardrails(ApiSettings())  # type: ignore[call-arg]
+
+
 @pytest.fixture
 def client(
     clean_db: None,
@@ -195,6 +206,7 @@ def client(
     fake_oidc: "FakeOidcProvider",
     job_queue: FakeJobQueue,
     fake_llm: "FakeLLM",
+    guardrails: "Guardrails",
 ) -> Iterator["TestClient"]:
     """API client on the test database, with both SSO providers enabled (fake provider)."""
     from fastapi.testclient import TestClient
@@ -211,7 +223,11 @@ def client(
         microsoft_tenant=fake_oidc.microsoft_tenant,
     )
     app = create_app(
-        settings, oauth_transport=fake_oidc.transport(), job_queue=job_queue, llm=fake_llm
+        settings,
+        oauth_transport=fake_oidc.transport(),
+        job_queue=job_queue,
+        llm=fake_llm,
+        guardrails=guardrails,
     )
     with TestClient(app) as test_client:
         yield test_client
@@ -221,4 +237,5 @@ if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
     from app.clients.llm import FakeLLM
+    from app.guardrails.service import Guardrails
     from tests.fake_oidc import FakeOidcProvider

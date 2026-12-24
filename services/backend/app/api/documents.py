@@ -216,7 +216,7 @@ async def delete_document(
     doc = await _owned_document(session, user, document_id)
     search: AsyncOpenSearch = request.app.state.opensearch
     await search.delete_by_query(
-        index=settings.opensearch_index,
+        index=f"{settings.opensearch_index},{settings.topics_index}",
         body={
             "query": {
                 "bool": {

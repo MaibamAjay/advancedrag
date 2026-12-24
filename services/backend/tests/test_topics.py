@@ -1,0 +1,116 @@
+"""Sample questions per topic: grouping, the LLM reply, and indexing by the worker."""
+
+import json
+import uuid
+
+import pytest
+
+import app.worker.tasks as tasks
+from app.clients.llm import LLMError
+from app.rag.topics import Topic, TopicError, build_topics, parse_reply, write_questions
+from app.worker.ingest import Resources, ingest
+from app.worker.topics import index_topics
+from tests.test_ingest import MARKDOWN, add_document, resources, row  # noqa: F401 - fixture
+
+H1, H2 = ("Guide", "Refunds"), ("Guide", "Prices")
+
+
+def test_one_topic_per_section_long_sections_split() -> None:
+    chunks = [(H1, "a" * 60), (H1, "b" * 60), (H1, "c" * 30), (H2, "d")]
+    topics = build_topics(chunks, max_chars=100, max_topics=10)
+    assert [(t.title, t.text[0]) for t in topics] == [
+        ("Guide > Refunds", "a"),
+        ("Guide > Refunds", "b"),
+        ("Guide > Prices", "d"),
+    ]
+    assert "c" in topics[1].text
+
+
+def test_very_long_documents_share_topics() -> None:
+    chunks = [((f"S{i}",), "x" * 100) for i in range(25)]
+    topics = build_topics(chunks, max_chars=90, max_topics=10)
+    assert len(topics) == 9
+    assert topics[0].title == "S0 / S1 / S2" and len(topics[0].text) <= 100
+
+
+def reply(*numbers: int) -> str:
+    return json.dumps([{"topic": n, "questions": [f"q{n}a", f"q{n}b"]} for n in numbers])
+
+
+def test_reply_parsing() -> None:
+    assert parse_reply(f"```json\n{reply(2, 1)}\n```", 2) == [["q1a", "q1b"], ["q2a", "q2b"]]
+    for bad in ("sorry", reply(1), '[{"topic": 1, "questions": ["only one"]}]'):
+        with pytest.raises(TopicError):
+            parse_reply(bad, 2)
+
+
+async def test_topics_share_calls() -> None:
+    class LLM:
+        prompts: list[str] = []
+
+        async def generate(self, _instructions: str, prompt: str) -> str:
+            self.prompts.append(prompt)
+            return reply(*range(1, prompt.count("### Topic") + 1))
+
+    llm = LLM()
+    questions = await write_questions(llm, [Topic("t", "x")] * 5, 2)  # type: ignore[arg-type]
+    assert len(questions) == 5 and len(llm.prompts) == 3
+
+
+def stored(r: Resources, document_id: uuid.UUID) -> list[dict]:
+    hits = r.search.search(
+        index=r.settings.topics_index,
+        body={"size": 100, "query": {"term": {"document_id": str(document_id)}}},
+    )["hits"]["hits"]
+    return [h["_source"] for h in hits]
+
+
+def test_two_questions_per_topic_are_indexed_once(resources: Resources) -> None:  # noqa: F811
+    doc_id = add_document(resources, "handbook.md", MARKDOWN.encode())
+    ingest(doc_id, resources)
+    assert row(resources, doc_id).topic_status == "pending"
+
+    topics = index_topics(doc_id, resources)
+    index_topics(doc_id, resources)  # a retried job replaces
+    questions = stored(resources, doc_id)
+    assert topics > 1 and len(questions) == 2 * topics
+    doc = row(resources, doc_id)
+    assert doc.topic_status == "ready"
+    assert {q["owner_id"] for q in questions} == {str(doc.owner_id)}
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+def test_without_a_gemini_key_only_the_topics_fail(
+    resources: Resources,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+) -> None:
+    resources.settings = resources.settings.model_copy(
+        update={"llm_provider": provider, "gemini_api_key": None}
+    )
+    monkeypatch.setattr(tasks, "get_resources", lambda: resources)
+    doc_id = add_document(resources, "handbook.md", MARKDOWN.encode())
+    ingest(doc_id, resources)
+    tasks.generate_topics.run(str(doc_id))
+    doc = row(resources, doc_id)
+    assert (doc.status, doc.topic_status) == ("ready", "failed")
+
+
+def test_llm_failure_is_retried_then_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object) -> None:
+        raise LLMError("quota")
+
+    statuses: list[str] = []
+    monkeypatch.setattr(tasks, "get_resources", lambda: None)
+    monkeypatch.setattr(tasks, "index_topics", broken)
+    monkeypatch.setattr(tasks, "set_topic_status", lambda _r, _d, s: statuses.append(s))
+    doc_id = str(uuid.uuid4())
+    with pytest.raises(LLMError):
+        tasks.generate_topics.run(doc_id)
+    assert statuses == []
+    tasks.generate_topics.push_request(retries=tasks.MAX_RETRIES)
+    try:
+        tasks.generate_topics.run(doc_id)
+    finally:
+        tasks.generate_topics.pop_request()
+    assert statuses == ["failed"]

@@ -149,6 +149,7 @@ def ingest(document_id: uuid.UUID, r: Resources) -> IngestResult | None:
         error=None,
         chunk_count=len(chunks),
         page_count=page_count,
+        topic_status="pending",  # written next, by the generate_topics task
     ):
         # Deleted while processing: do not leave orphan chunks behind.
         delete_chunks(r.search, index, document_id)
