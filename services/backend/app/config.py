@@ -93,7 +93,7 @@ class ApiSettings(CommonSettings):
     pii_min_score: float = Field(default=0.4, ge=0, le=1)  # Presidio confidence
     topic_min_similarity: float = Field(default=0.5, ge=-1, le=1)
     prompt_guard_provider: Literal["local", "fake", "off"] = "local"
-    prompt_guard_model: str = "meta-llama/Llama-Prompt-Guard-2-22M"
+    prompt_guard_model: str = "meta-llama/Llama-Prompt-Guard-2-86M"
     # Up to safe_max: safe. Above block_min: blocked. Between: the LLM gives a second opinion.
     prompt_guard_safe_max: float = Field(default=0.45, ge=0, le=1)
     prompt_guard_block_min: float = Field(default=0.75, ge=0, le=1)

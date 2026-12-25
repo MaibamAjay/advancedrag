@@ -14,6 +14,7 @@ from app.guardrails.injection import (
     load_injection_scorer,
 )
 from app.guardrails.pii import PiiGuard, PiiResult
+from app.guardrails.secrets import SecretGuard
 from app.guardrails.validation import PromptValidator
 
 logger = logging.getLogger(__name__)
@@ -30,12 +31,14 @@ class Guardrails:
     def __init__(
         self,
         validator: PromptValidator,
+        secrets: SecretGuard,
         pii: PiiGuard,
         injection: InjectionScorer | None,
         safe_max: float,
         block_min: float,
     ) -> None:
         self.validator = validator
+        self.secrets = secrets
         self.pii = pii
         self.injection = injection
         self.safe_max = safe_max
@@ -44,7 +47,7 @@ class Guardrails:
     def _check_local(self, question: str) -> tuple[Block | None, PiiResult, float]:
         """CPU-bound; cheapest first, stopping at the first block."""
         unchecked = PiiResult(question, ())
-        if block := self.validator.check(question):
+        if block := self.validator.check(question) or self.secrets.check(question):
             return block, unchecked, 0.0
         pii = self.pii.check(question)
         if pii.block:
@@ -78,6 +81,7 @@ def load_guardrails(settings: ApiSettings) -> Guardrails:
             stop_words=frozenset(pii.nlp.Defaults.stop_words),
             max_score=settings.gibberish_max_score,
         ),
+        SecretGuard(),
         pii,
         load_injection_scorer(settings),
         settings.prompt_guard_safe_max,

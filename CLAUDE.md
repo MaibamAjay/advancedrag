@@ -22,7 +22,7 @@ Build one milestone at a time. After each one, run its checks, commit, list what
 | 5 | Tests, CI workflows, `eval/`, full README | Done |
 | 6 | Admin evaluation dashboard (DeepEval), phase 1: admin flag + CLI, placeholder dashboard | Done |
 | 7 | Offline evaluation from the panel: golden set, `evaluator` service, runs in Postgres, quota guard | Built, awaiting review (online scoring not built) |
-| 8 | Guardrails: prompt validation, PII, prompt injection, topical | Built, awaiting review (real Prompt Guard 2 not run yet: needs `HF_TOKEN`) |
+| 8 | Guardrails: prompt validation, secrets, PII, prompt injection, topical | Built, awaiting review |
 
 ## Architecture
 
@@ -52,7 +52,7 @@ The backend and worker are one uv project and one Dockerfile. They share the `up
 - `db/`: `models.py` (User, UserIdentity, Document, EvalRun, EvalResult), `engine.py`, `session.py` (`SessionDep`). Migrations: `migrations/versions/` (`001_initial.py`, `002_user_is_admin.py`, `003_eval_runs.py`, `004_document_topic_status.py`), config `alembic.ini`
 - `db/`, `auth/`, `rag/`, `clients/`, `search/`, `storage/`, `worker/`: see the spec's monorepo structure
 - `rag/`: `formats.py` (supported uploads, shared), `embeddings.py` (Dense/SparseEncoder protocols, local + fake, `to_token_weights`, `load_encoders`), and worker-only `parsing.py` (Docling converter) and `chunking.py` (`structural_chunks`, `split_to_fit`, `HfTokenCounter`/`ApproxTokenCounter`)
-- `guardrails/`: `service.py` (`Guardrails.check`: validation → PII → injection, on the question alone; `load_guardrails`), `validation.py` (Markov model `gibberish_model.json`), `pii.py` (Presidio: mask or block), `injection.py` (Prompt Guard 2, LLM second opinion for 45-75%), `topical.py` (runs with retrieval). A block is a normal `ChatResponse` with `guardrail` set and `no_answer: true`
+- `guardrails/`: `service.py` (`Guardrails.check`: validation → secrets → PII → injection, on the question alone; `load_guardrails`), `validation.py` (Markov model `gibberish_model.json`), `secrets.py` (detect-secrets' detectors called directly, never `scan_line`: that one can call providers to verify a key and honours allowlist comments), `pii.py` (Presidio: mask or block), `injection.py` (Prompt Guard 2, LLM second opinion for 45-75%), `topical.py` (runs with retrieval). A block is a normal `ChatResponse` with `guardrail` set and `no_answer: true`
 - `rag/topics.py` + `worker/topics.py`: two sample questions per topic, written by Gemini in the `generate_topics` task after ingestion, indexed in `chunks_topics`; `documents.topic_status` (null, pending, ready, failed). Backfill: `python -m app.worker.topics` in the worker
 - `rag/retrieval.py` (rewrite hook `NoopRewriter`, `build_hybrid_query` with owner filter on both sub-queries (plus an optional `document_id` filter for chat scoped to one document), `best_dense_similarity` for the no-answer guard, debug `subquery_ranks`), `rag/rerank.py` (`NoopReranker`, `reranked: false`), `rag/generation.py` (`INSTRUCTIONS`, `build_prompt`, `NO_ANSWER`, `citations_for`)
 - `admin.py`: CLI `python -m app.admin grant|revoke EMAIL` / `list` (the only way to set `users.is_admin`). `evals/metrics.py`: the metric catalogue, `MODE_METRICS` (offline: recall, precision, faithfulness, relevance, correctness; online, reference-free: contextual relevancy, no-answer rate, faithfulness, relevance), no DeepEval import (the evaluator runs DeepEval). `evals/control.py`: the Redis keys shared with the evaluator (`eval:golden`, `eval:calls:<Pacific date>`)
@@ -185,7 +185,7 @@ Dev URLs:
 - **Production sizing (owner decision):** 1 uvicorn process and 1 worker container (one document at a time). Do not raise these without asking.
 - **Prompt Guard 2 is gated:** without `HF_TOKEN` chat answers 503 by design (fail closed). For local checks without it, start with `PROMPT_GUARD_PROVIDER=fake docker compose up -d backend`.
 - **Presidio needs numpy < 2.5**, and its English model tags acronyms and foreign phrases as people; `PiiGuard._plausible` filters them. Rerun `tests/test_guardrails.py` (it runs the golden questions) after changing it.
-- **Memory:** Docker Desktop has 7.5 GiB here. Backend ≈ 0.6 GiB (both encoders), worker ≈ 1 GiB idle and more while parsing, OpenSearch ≈ 1.8 GiB, evaluator ≈ 0.2 GiB.
+- **Memory:** Docker Desktop has 7.5 GiB here. Backend ≈ 1.3 GiB (both encoders, spaCy, Prompt Guard 2 86M), worker ≈ 1 GiB idle and more while parsing, OpenSearch ≈ 1.8 GiB, evaluator ≈ 0.2 GiB.
 - **Gemini free tier:** about 500 requests a day per project (third-party figures; check AI Studio), shared by the app and the evaluator. A whole-set offline run is about 265 calls. Only the evaluator's own calls count toward `EVAL_DAILY_CALL_CAP`, not normal chat use.
 - **Evaluator hot reload:** the dev evaluator restarts on code edits (watchfiles). A restart during a run marks it `stopped`; resume it from the panel (answers and judge replies are not paid again).
 - **Model cache:** the `model-cache` volume (≈1.2 GB: BGE, sparse encoder, Docling layout models) persists across restarts; `docker compose down -v` deletes it.

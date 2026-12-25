@@ -58,12 +58,13 @@ Compose network.
 | Check | How | Result |
 | --- | --- | --- |
 | Prompt validation | Markov-chain gibberish detector, keyboard runs, too-short prompts | Blocked |
+| Secrets | Yelp detect-secrets, plus Google, Hugging Face and `sk-` key formats | Passwords and access keys are blocked |
 | PII | Microsoft Presidio | Names, emails and phone numbers are masked for the LLM; card, bank and government ID numbers are blocked |
-| Prompt injection | Llama Prompt Guard 2 (22M) | Up to 45% safe, above 75% blocked, between: Gemini gives a second opinion |
+| Prompt injection | Llama Prompt Guard 2 (86M) | Up to 45% safe, above 75% blocked, between: Gemini gives a second opinion |
 | Topical | Question compared with the sample questions of the documents | Off-topic questions are blocked |
 
 Prompt Guard 2 is a gated model: accept Meta's licence on
-[its page](https://huggingface.co/meta-llama/Llama-Prompt-Guard-2-22M), then set `HF_TOKEN` in
+[its page](https://huggingface.co/meta-llama/Llama-Prompt-Guard-2-86M), then set `HF_TOKEN` in
 `.env`. Until it loads, chat answers 503 and `/api/health` reports `guardrails: error`. To run
 without this one check, set `PROMPT_GUARD_PROVIDER=off`.
 

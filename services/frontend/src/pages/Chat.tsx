@@ -33,6 +33,7 @@ const SIDEBAR_STATUS: Record<DocumentStatus, string> = {
 
 const GUARD_STATUS: Record<GuardName, string> = {
   prompt_validation: "Check your question",
+  secrets: "Password or key blocked",
   pii: "Personal data blocked",
   prompt_injection: "Blocked",
   topical: "Off topic",

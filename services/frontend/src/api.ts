@@ -71,7 +71,7 @@ export interface Citation {
   snippet: string;
 }
 
-export type GuardName = "prompt_validation" | "pii" | "prompt_injection" | "topical";
+export type GuardName = "prompt_validation" | "secrets" | "pii" | "prompt_injection" | "topical";
 
 export interface ChatResponse {
   answer: string;

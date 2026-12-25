@@ -1,8 +1,8 @@
 """POST /api/chat: question -> answer with citations; Server-Sent Events when stream=true.
 
-Pipeline: input guardrails (typing, PII, prompt injection) -> rewrite hook -> encode (dense +
-sparse, off the event loop) -> hybrid search with RRF -> rerank hook -> topical guardrail and
-no-answer guard -> generate -> citations.
+Pipeline: input guardrails (typing, secrets, PII, prompt injection) -> rewrite hook -> encode
+(dense + sparse, off the event loop) -> hybrid search with RRF -> rerank hook -> topical
+guardrail and no-answer guard -> generate -> citations.
 
 A blocked question gets a normal response with `guardrail` set and no generated answer.
 """

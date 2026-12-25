@@ -8,6 +8,7 @@ dependencies = [
     "argon2-cffi>=25.1.0",
     "authlib>=1.9.12",
     "celery[redis]>=5.7.0",
+    "detect-secrets>=1.5.0",
     "email-validator>=2.4.0",
     "en-core-web-md==3.8.0",
     "fastapi>=0.168.3",

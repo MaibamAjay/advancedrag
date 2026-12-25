@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-GuardName = Literal["prompt_validation", "pii", "prompt_injection", "topical"]
+GuardName = Literal["prompt_validation", "secrets", "pii", "prompt_injection", "topical"]
 
 
 @dataclass(frozen=True)

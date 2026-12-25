@@ -79,8 +79,8 @@ export default function Privacy() {
             </li>
             <li>
               <strong>Checks on your questions</strong> run on this server first. Names, email addresses and phone
-              numbers that we recognise in a question are hidden before it is sent, and a question with a card, bank
-              account or government ID number is not sent at all. Detection is automatic and can miss some. Personal
+              numbers that we recognise in a question are hidden before it is sent, and a question with a password,
+              access key, card, bank account or government ID number is not sent at all. Detection is automatic and can miss some. Personal
               data inside your documents is not hidden.
             </li>
             <li>
