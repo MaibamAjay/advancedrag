@@ -84,6 +84,9 @@ function respond(offline: OfflineControl = control()): EvaluationsResponse {
   return { library: "DeepEval", modes: [mode("offline"), mode("online")], offline };
 }
 
+// The chart's own live readout (the run panel has another status line).
+const readout = () => screen.getAllByRole("status").find((el) => el.closest(".chart"));
+
 describe("Admin", () => {
   it("shows one mode at a time, switched by the toggle buttons", async () => {
     const data = respond();
@@ -157,8 +160,6 @@ describe("Admin", () => {
 
     // Keyboard: focusing the chart reads the latest run; Home jumps to the first.
     const chart = screen.getByLabelText(/Faithfulness: 3 runs, latest 0\.82/);
-    // The chart's own live readout (the run panel has another status line).
-    const readout = () => screen.getAllByRole("status").find((el) => el.closest(".chart"));
     fireEvent.focus(chart);
     expect(readout()?.textContent).toContain("0.82");
     fireEvent.keyDown(chart, { key: "Home" });
