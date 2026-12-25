@@ -91,7 +91,10 @@ class ApiSettings(CommonSettings):
     # Guardrails (app/guardrails)
     gibberish_max_score: float = Field(default=3.6, gt=0)  # Markov score; higher is stranger
     pii_min_score: float = Field(default=0.4, ge=0, le=1)  # Presidio confidence
+    # Topical score, 0 (unrelated) to 1 (related): see app/guardrails/topical.py.
     topic_min_similarity: float = Field(default=0.5, ge=-1, le=1)
+    topic_block_below: float = Field(default=0.45, ge=0, le=1)
+    topic_rewrite_up_to: float = Field(default=0.6, ge=0, le=1)
     prompt_guard_provider: Literal["local", "fake", "off"] = "local"
     prompt_guard_model: str = "meta-llama/Llama-Prompt-Guard-2-86M"
     # Up to safe_max: safe. Above block_min: blocked. Between: the LLM gives a second opinion.
@@ -132,6 +135,8 @@ class ApiSettings(CommonSettings):
     def _guard_limits_in_order(self) -> "ApiSettings":
         if self.prompt_guard_safe_max > self.prompt_guard_block_min:
             raise ValueError("PROMPT_GUARD_SAFE_MAX must not be above PROMPT_GUARD_BLOCK_MIN")
+        if self.topic_block_below > self.topic_rewrite_up_to:
+            raise ValueError("TOPIC_BLOCK_BELOW must not be above TOPIC_REWRITE_UP_TO")
         return self
 
 
@@ -156,6 +161,7 @@ class WorkerSettings(CommonSettings):
     topic_batch_size: int = Field(default=10, gt=0)  # topics per LLM call
     topic_max_topics: int = Field(default=150, gt=0)  # per document: at most 15 calls
     topic_max_chars: int = Field(default=4000, gt=0)
+    overview_max_chars: int = Field(default=100_000, gt=0)  # of the document, in one LLM call
 
     @model_validator(mode="after")
     def _overlap_smaller_than_chunk(self) -> "WorkerSettings":

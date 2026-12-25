@@ -48,7 +48,10 @@ export default function Privacy() {
         <section>
           <h2>What we do not store</h2>
           <ul>
-            <li>Your questions and the answers are not saved. There is no chat history.</li>
+            <li>
+              Your questions and the answers are not saved on this server. The current conversation is kept in your
+              browser until you start a new chat or leave the page.
+            </li>
             <li>There are no ads, analytics or third-party trackers.</li>
             <li>
               We use only two cookies, both needed to sign in: a session cookie that keeps you signed in for up to 24
@@ -73,21 +76,24 @@ export default function Privacy() {
               <strong>Embeddings</strong> are computed on this server.
             </li>
             <li>
-              <strong>Sample questions</strong> are written once for each document you upload, by the same external
-              language model that writes the answers. For this, the text of the document's sections is sent to that
-              service. The questions are used to recognise what your documents are about.
+              <strong>Overviews and sample questions</strong> are written once for each document you upload, by the
+              same external language model that writes the answers. For this, the text of the document's sections is
+              sent to that service. They are used to recognise what your documents are about, and to answer questions
+              about a document as a whole.
             </li>
             <li>
               <strong>Checks on your questions</strong> run on this server first. Names, email addresses and phone
               numbers that we recognise in a question are hidden before it is sent, and a question with a password,
-              access key, card, bank account or government ID number is not sent at all. Detection is automatic and can miss some. Personal
-              data inside your documents is not hidden.
+              access key, card, bank account or government ID number is not sent at all. Detection is automatic and
+              can miss some. Personal data inside your documents is not hidden.
             </li>
             <li>
               <strong>Answers</strong> are written by an external language model, currently Google Gemini. When you
               ask a question, the question and the few passages from your documents that best match it are sent to
               that service. If no passage is relevant enough, they are not sent. A question that looks like an attempt
-              to manipulate the assistant may also be sent there for a second check.
+              to manipulate the assistant may also be sent there for a second check, and an unclear question may be
+              sent with a short description of your document, or with your last three questions and answers, to be
+              reworded for the search.
             </li>
             <li>
               The language model provider handles that data under its own terms. On free plans, providers may use

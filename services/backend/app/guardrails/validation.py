@@ -20,6 +20,7 @@ MODEL_PATH = Path(__file__).with_name("gibberish_model.json")
 
 GIBBERISH = "That looks like accidental typing. Please check your question and try again."
 TOO_SHORT = "That is too short to answer. Please ask a full question about your documents."
+NO_SUBJECT = Block("prompt_validation", TOO_SHORT)  # "how much is it?"
 
 # The prompt is gibberish when at least this share of its letters is in gibberish words.
 GIBBERISH_SHARE = 0.6
@@ -65,6 +66,7 @@ class PromptValidator:
         )
 
     def check(self, text: str) -> Block | None:
+        """NO_SUBJECT when only the conversation so far could give the question a meaning."""
         words = _WORD.findall(text)
         letters = sum(map(len, words))
         if not letters:
@@ -73,7 +75,7 @@ class PromptValidator:
         if gibberish >= GIBBERISH_SHARE * letters:
             return Block("prompt_validation", GIBBERISH)
         if not self._has_subject(words, text):
-            return Block("prompt_validation", TOO_SHORT)
+            return NO_SUBJECT
         return None
 
 

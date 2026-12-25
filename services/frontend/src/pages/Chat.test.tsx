@@ -135,11 +135,18 @@ describe("Chat", () => {
     const replies = [
       { ...base, answer: message, no_answer: true, guardrail: { guard: "prompt_validation", message }, masked_pii: [] },
       { ...base, answer: "In May.", no_answer: false, guardrail: null, masked_pii: ["PERSON", "EMAIL_ADDRESS"] },
+      {
+        ...base,
+        answer: "A lease [1].",
+        no_answer: false,
+        rewritten_question: "What is the lease agreement about?",
+        citations: [
+          { number: 1, document_id: "doc-a", filename: "lease.pdf", page_from: null, page_to: null, snippet: "Summary: a lease", generated: true },
+        ],
+      },
     ];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(`event: done\ndata: ${JSON.stringify(replies.shift())}\n\n`)),
-    );
+    const fetchMock = vi.fn(async () => new Response(`event: done\ndata: ${JSON.stringify(replies.shift())}\n\n`));
+    vi.stubGlobal("fetch", fetchMock);
     render(<Chat documents={[doc("doc-a", "lease.pdf", 2)]} onDocumentsChanged={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: /^lease\.pdf/ }));
     const box = screen.getByLabelText("Ask a question about your documents");
@@ -152,6 +159,16 @@ describe("Chat", () => {
     fireEvent.change(box, { target: { value: "When did Dana sign?" } });
     fireEvent.click(screen.getByRole("button", { name: "Ask" }));
     expect(await screen.findByText("Hidden from the language model: names, email addresses.")).toBeTruthy();
+
+    fireEvent.change(box, { target: { value: "what about it" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(await screen.findByText("Searched for: What is the lease agreement about?")).toBeTruthy();
+    expect(screen.getByText("· AI-written overview")).toBeTruthy();
+
+    // Earlier answered questions go along; the blocked one does not.
+    const sent = (fetchMock.mock.calls as unknown as [string, RequestInit][]).map((c) => JSON.parse(c[1].body as string));
+    expect(sent[1].history).toBeUndefined();
+    expect(sent[2].history).toEqual([{ question: "When did Dana sign?", answer: "In May." }]);
   });
 
   it("cannot ask before a document is ready", () => {

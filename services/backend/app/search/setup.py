@@ -62,7 +62,7 @@ def index_body(settings: CommonSettings) -> dict[str, Any]:
 
 
 def topics_index_body(settings: CommonSettings) -> dict[str, Any]:
-    """Sample questions per document topic: what the topical guardrail compares against."""
+    """What the topical guardrail compares against, and the overviews (app/rag/topics.py)."""
     properties = index_body(settings)["mappings"]["properties"]
     return {
         "settings": index_body(settings)["settings"],
@@ -71,8 +71,11 @@ def topics_index_body(settings: CommonSettings) -> dict[str, Any]:
             "properties": {
                 "document_id": properties["document_id"],
                 "owner_id": properties["owner_id"],
+                "kind": {"type": "keyword"},  # question, overview or unrelated
+                "position": {"type": "integer"},
                 "topic": {"type": "text"},
                 "question": {"type": "text"},
+                "text": {"type": "text"},  # overview only
                 "dense_embedding": properties["dense_embedding"],
             },
         },
@@ -116,7 +119,8 @@ async def ensure_search(client: AsyncOpenSearch, settings: CommonSettings) -> No
     """Idempotent: create what is missing, update the pipeline, check the vector dimension."""
     alias = settings.opensearch_index
     await _ensure_index(client, alias, index_body(settings))
-    await _ensure_index(client, settings.topics_index, topics_index_body(settings))
+    topics = topics_index_body(settings)
+    await _ensure_index(client, settings.topics_index, topics)
 
     # PUT is an upsert, so a changed RRF_K takes effect on restart.
     await client.transport.perform_request(
@@ -130,6 +134,8 @@ async def ensure_search(client: AsyncOpenSearch, settings: CommonSettings) -> No
             "A different embedding model needs a new index (chunks_v2), a reindex and an "
             "alias move."
         )
+    # Adds fields that an older index lacks; the existing ones are unchanged.
+    await client.indices.put_mapping(index=settings.topics_index, body=topics["mappings"])
 
 
 async def check_search_ready(client: AsyncOpenSearch, settings: CommonSettings) -> None:

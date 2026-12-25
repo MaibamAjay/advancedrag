@@ -44,6 +44,7 @@ jobs:
           # Hash-based fake vectors are far less similar than real embeddings.
           set_env MIN_DENSE_SIMILARITY 0.1
           set_env TOPIC_MIN_SIMILARITY 0.1
+          set_env TOPIC_BLOCK_BELOW 0  # they cannot tell related from unrelated questions
           set_env PROMPT_GUARD_PROVIDER fake  # the real model is gated
 
       # Docling's layout models (a few hundred MB) are downloaded on the first PDF.

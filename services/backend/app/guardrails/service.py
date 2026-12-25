@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.clients.llm import LLMClient
@@ -15,7 +16,7 @@ from app.guardrails.injection import (
 )
 from app.guardrails.pii import PiiGuard, PiiResult
 from app.guardrails.secrets import SecretGuard
-from app.guardrails.validation import PromptValidator
+from app.guardrails.validation import NO_SUBJECT, PromptValidator
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,14 @@ class Checked:
     text: str  # the question as external models may see it (PII masked)
     masked: tuple[str, ...] = ()
     block: Block | None = None
+    values: tuple[tuple[str, str], ...] = ()  # what the masks hide, for the local search
+    needs_history: bool = False  # names no subject: meaningless without the conversation
+
+
+@dataclass(frozen=True)
+class CheckedHistory:
+    turns: tuple[tuple[str, str], ...]  # (question, answer) as external models may see them
+    values: tuple[tuple[str, str], ...]
 
 
 class Guardrails:
@@ -44,19 +53,24 @@ class Guardrails:
         self.safe_max = safe_max
         self.block_min = block_min
 
-    def _check_local(self, question: str) -> tuple[Block | None, PiiResult, float]:
+    def _check_local(
+        self, question: str, has_history: bool
+    ) -> tuple[Block | None, PiiResult, float]:
         """CPU-bound; cheapest first, stopping at the first block."""
         unchecked = PiiResult(question, ())
-        if block := self.validator.check(question) or self.secrets.check(question):
+        block = self.validator.check(question)
+        if block is NO_SUBJECT and has_history:
+            block = None  # the chat decides, with the conversation
+        if block := block or self.secrets.check(question):
             return block, unchecked, 0.0
         pii = self.pii.check(question)
         if pii.block:
             return pii.block, unchecked, 0.0
         return None, pii, self.injection.score(question) if self.injection else 0.0
 
-    async def check(self, question: str, llm: LLMClient) -> Checked:
+    async def check(self, question: str, llm: LLMClient, has_history: bool = False) -> Checked:
         """Raises LLMError when the second opinion is needed but the LLM is unavailable."""
-        block, pii, score = await asyncio.to_thread(self._check_local, question)
+        block, pii, score = await asyncio.to_thread(self._check_local, question, has_history)
         if block is None and score > self.block_min:
             block = BLOCKED
         elif block is None and score > self.safe_max:
@@ -68,7 +82,27 @@ class Guardrails:
             logger.info("question blocked by %s (injection score %.2f)", block.guard, score)
         elif pii.masked:
             logger.info("masked in question: %s", ", ".join(pii.masked))
-        return Checked(pii.text, pii.masked, block)
+        needs_history = has_history and self.validator.check(question) is NO_SUBJECT
+        return Checked(pii.text, pii.masked, block, pii.values, needs_history)
+
+    def check_history(self, turns: Sequence[tuple[str, str]]) -> CheckedHistory:
+        """The browser sends the history, so it is checked like a question. CPU-bound.
+
+        A turn that would be blocked is left out. Answers keep their names: the language model
+        wrote them.
+        """
+        safe: list[tuple[str, str]] = []
+        values: list[tuple[str, str]] = []
+        for question, answer in turns:
+            text = f"{question}\n{answer}"
+            pii = self.pii.check(question)
+            if self.secrets.check(text) or pii.block or self.pii.check(answer).block:
+                continue
+            if self.injection and self.injection.score(text) > self.safe_max:
+                continue
+            safe.append((pii.text, answer))
+            values += pii.values
+        return CheckedHistory(tuple(safe), tuple(values))
 
 
 def load_guardrails(settings: ApiSettings) -> Guardrails:

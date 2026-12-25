@@ -53,6 +53,7 @@ class PiiResult:
     text: str  # the question with personal data masked
     masked: tuple[str, ...]  # entity types, in order of appearance
     block: Block | None = None
+    values: tuple[tuple[str, str], ...] = ()  # (entity type, what it hides); never logged
 
 
 class PiiGuard:
@@ -108,4 +109,8 @@ class PiiGuard:
         masked = text
         for hit in reversed(chosen):
             masked = f"{masked[: hit.start]}<{hit.entity_type}>{masked[hit.end :]}"
-        return PiiResult(masked, tuple(dict.fromkeys(h.entity_type for h in chosen)))
+        return PiiResult(
+            masked,
+            tuple(dict.fromkeys(h.entity_type for h in chosen)),
+            values=tuple((h.entity_type, text[h.start : h.end]) for h in chosen),
+        )

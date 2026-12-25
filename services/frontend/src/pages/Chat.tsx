@@ -18,6 +18,7 @@ import { formatSize } from "./Documents";
 interface Turn {
   id: number;
   question: string;
+  documentId: string | null;
   documentName: string | null;
   answer: string;
   response: ChatResponse | null;
@@ -30,6 +31,10 @@ const SIDEBAR_STATUS: Record<DocumentStatus, string> = {
   ready: "Indexed",
   failed: "Failed",
 };
+
+// Sent with a question so that a follow-up ("and abroad?") can be understood. Not stored.
+const HISTORY_TURNS = 3;
+const HISTORY_ANSWER_CHARS = 800;
 
 const GUARD_STATUS: Record<GuardName, string> = {
   prompt_validation: "Check your question",
@@ -99,6 +104,7 @@ export function Citations({
             <a href={citationHref(c)} target="_blank" rel="noreferrer">
               {c.filename}
             </a>
+            {c.generated && <span className="hint"> · AI-written overview</span>}
             {pagesLabel(c) && <span className="hint"> · {pagesLabel(c)}</span>}
             <div className="snippet">{c.snippet}</div>
           </div>
@@ -165,7 +171,19 @@ export default function Chat({ documents, onDocumentsChanged }: Props) {
     const text = question.trim();
     if (!text || busy || !selected) return;
     const id = nextId.current++;
-    const turn = { id, question: text, documentName: selected.filename, answer: "", response: null, error: null };
+    const turn = {
+      id,
+      question: text,
+      documentId: selected.id,
+      documentName: selected.filename,
+      answer: "",
+      response: null,
+      error: null,
+    };
+    const history = turns
+      .filter((t) => t.documentId === selected.id && t.response && !t.response.no_answer)
+      .slice(-HISTORY_TURNS)
+      .map((t) => ({ question: t.question, answer: t.answer.slice(0, HISTORY_ANSWER_CHARS) }));
     setTurns((all) => [...all, turn]);
     setActiveTurnId(id);
     setFocusedCite(null);
@@ -177,6 +195,7 @@ export default function Chat({ documents, onDocumentsChanged }: Props) {
         (token) => update(id, (t) => ({ answer: t.answer + token })),
         undefined,
         selected.id,
+        history,
       );
       update(id, () => ({ answer: response.answer, response }));
     } catch (err) {
@@ -291,6 +310,9 @@ export default function Chat({ documents, onDocumentsChanged }: Props) {
                       ? renderAnswer(t.answer, t.id, t.response?.citations ?? [], showSources)
                       : !t.error && "…"}
                   </div>
+                  {t.response?.rewritten_question && (
+                    <p className="app-muted">Searched for: {t.response.rewritten_question}</p>
+                  )}
                   {!!t.response?.masked_pii?.length && (
                     <p className="app-muted">
                       Hidden from the language model: {t.response.masked_pii.map((e) => PII_LABELS[e] ?? e).join(", ")}.

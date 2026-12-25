@@ -1,15 +1,16 @@
-"""Query side of retrieval: the rewriting hook, the OpenSearch hybrid query, hit mapping.
+"""Query side of retrieval: the OpenSearch hybrid query, hit mapping.
 
 One `hybrid` query against the `chunks` alias, run through the `hybrid-rrf` search
 pipeline, which fuses two ranked lists with RRF:
   1. `knn` on `dense_embedding` (k = CANDIDATES_PER_QUERY)
   2. `neural_sparse` on `sparse_embedding` with precomputed `query_tokens`
-Both sub-queries carry the owner filter: a user only ever retrieves their own chunks.
+A rewritten question adds the same two sub-queries. All of them carry the owner filter: a user
+only ever retrieves their own chunks.
 An optional document id narrows that further to one of the user's documents.
 """
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 from uuid import UUID
 
 from opensearchpy import AsyncOpenSearch
@@ -18,17 +19,6 @@ from app.rag.embeddings import TokenWeights
 
 # Never returned in hits: large, and not needed for answers or citations.
 EXCLUDED_SOURCE_FIELDS = ["dense_embedding", "sparse_embedding", "context_text"]
-
-
-class QueryRewriter(Protocol):
-    def rewrite(self, question: str) -> str: ...
-
-
-class NoopRewriter:
-    """The base keeps the question as asked. LLM rewriting / multi-query / HyDE plug in here."""
-
-    def rewrite(self, question: str) -> str:
-        return question
 
 
 @dataclass(frozen=True)
@@ -42,9 +32,10 @@ class RetrievedChunk:
     headings: tuple[str, ...]
     text: str
     score: float
+    generated: bool = False  # an AI-written overview, not the document's own words
 
 
-def owner_filter(owner_id: UUID, document_id: UUID | None = None) -> dict[str, Any]:
+def owner_filter(owner_id: UUID, document_id: UUID | str | None = None) -> dict[str, Any]:
     """Always the caller's chunks; with `document_id`, only that document's chunks."""
     owner = {"term": {"owner_id": str(owner_id)}}
     if document_id is None:
@@ -53,7 +44,7 @@ def owner_filter(owner_id: UUID, document_id: UUID | None = None) -> dict[str, A
 
 
 def dense_subquery(
-    vector: list[float], owner_id: UUID, k: int, document_id: UUID | None = None
+    vector: list[float], owner_id: UUID, k: int, document_id: UUID | str | None = None
 ) -> dict[str, Any]:
     return {
         "knn": {
@@ -84,7 +75,10 @@ def build_hybrid_query(
     size: int,
     candidates: int,
     document_id: UUID | None = None,
+    rewritten: tuple[list[float], TokenWeights] | None = None,
 ) -> dict[str, Any]:
+    """With `rewritten`, both versions of the question are searched and fused."""
+    versions = [(vector, tokens), *([rewritten] if rewritten else [])]
     return {
         "size": size,
         "_source": {"excludes": EXCLUDED_SOURCE_FIELDS},
@@ -93,8 +87,12 @@ def build_hybrid_query(
                 # Each sub-query contributes up to `candidates` results to the RRF fusion.
                 "pagination_depth": candidates,
                 "queries": [
-                    dense_subquery(vector, owner_id, candidates, document_id),
-                    sparse_subquery(tokens, owner_id, document_id),
+                    query
+                    for dense, sparse in versions
+                    for query in (
+                        dense_subquery(dense, owner_id, candidates, document_id),
+                        sparse_subquery(sparse, owner_id, document_id),
+                    )
                 ],
             }
         },

@@ -7,7 +7,17 @@ import pytest
 
 import app.worker.tasks as tasks
 from app.clients.llm import LLMError
-from app.rag.topics import Topic, TopicError, build_topics, parse_reply, write_questions
+from app.guardrails.topical import topic_score
+from app.rag.topics import (
+    OVERVIEW_PARTS,
+    Topic,
+    TopicError,
+    build_topics,
+    parse_profile,
+    parse_reply,
+    write_profile,
+    write_questions,
+)
 from app.worker.ingest import Resources, ingest
 from app.worker.topics import index_topics
 from tests.test_ingest import MARKDOWN, add_document, resources, row  # noqa: F401 - fixture
@@ -57,6 +67,66 @@ async def test_topics_share_calls() -> None:
     assert len(questions) == 5 and len(llm.prompts) == 3
 
 
+PROFILE = {
+    "overview": {
+        "summary": "S",
+        "key_points": ["a", "b"],
+        "conclusions": "C",
+        "purpose": "P",
+        "authorship": " ",
+    },
+    "unrelated": [f"u{i}" for i in range(25)],
+}
+
+
+def test_profile_parsing() -> None:
+    profile = parse_profile(f"```json\n{json.dumps(PROFILE)}\n```")
+    assert profile.overview["Key points"] == "- a\n- b"
+    assert list(profile.overview) == list(OVERVIEW_PARTS[:-1])  # an empty part is left out
+    assert len(profile.unrelated) == 20
+    for bad in ("sorry", "{}", json.dumps({**PROFILE, "unrelated": ["one"]})):
+        with pytest.raises(TopicError):
+            parse_profile(bad)
+
+
+async def test_profile_of_a_long_document_covers_every_section() -> None:
+    class LLM:
+        prompt = ""
+
+        async def generate(self, _instructions: str, prompt: str) -> str:
+            self.prompt = prompt
+            return json.dumps(PROFILE)
+
+    llm = LLM()
+    topics = [Topic(f"T{i}", "x" * 1000) for i in range(20)]
+    await write_profile(llm, topics, 10_000)  # type: ignore[arg-type]
+    assert "T19" in llm.prompt and len(llm.prompt) < 11_000
+
+
+@pytest.mark.parametrize(
+    ("topic", "general", "unrelated", "contrast", "expected", "is_general"),
+    [
+        (0.80, 0.40, 0.40, 0.40, "direct", False),
+        (0.51, 0.40, 0.40, 0.40, "rewrite", False),  # close to the minimum similarity
+        (0.40, 0.40, 0.30, 0.30, "block", False),  # like nothing stored
+        (0.70, 0.40, 0.90, 0.40, "block", False),  # closer to an unrelated question
+        (0.45, 0.95, 0.40, 0.60, "direct", True),
+        (0.45, 0.76, 0.40, 0.90, "block", True),  # the same request about another subject
+    ],
+)
+def test_topic_score(
+    topic: float,
+    general: float,
+    unrelated: float,
+    contrast: float,
+    expected: str,
+    is_general: bool,
+) -> None:
+    score, found_general = topic_score(topic, general, unrelated, contrast, 0.5)
+    band = "block" if score < 0.45 else "rewrite" if score <= 0.6 else "direct"
+    assert (band, found_general) == (expected, is_general)
+
+
 def stored(r: Resources, document_id: uuid.UUID) -> list[dict]:
     hits = r.search.search(
         index=r.settings.topics_index,
@@ -65,18 +135,20 @@ def stored(r: Resources, document_id: uuid.UUID) -> list[dict]:
     return [h["_source"] for h in hits]
 
 
-def test_two_questions_per_topic_are_indexed_once(resources: Resources) -> None:  # noqa: F811
+def test_examples_and_overview_are_indexed_once(resources: Resources) -> None:  # noqa: F811
     doc_id = add_document(resources, "handbook.md", MARKDOWN.encode())
     ingest(doc_id, resources)
     assert row(resources, doc_id).topic_status == "pending"
 
     topics = index_topics(doc_id, resources)
     index_topics(doc_id, resources)  # a retried job replaces
-    questions = stored(resources, doc_id)
-    assert topics > 1 and len(questions) == 2 * topics
+    rows = stored(resources, doc_id)
+    kinds = [r["kind"] for r in rows]
+    assert topics > 1 and kinds.count("question") == 2 * topics
+    assert kinds.count("overview") == len(OVERVIEW_PARTS) and kinds.count("unrelated") == 2
     doc = row(resources, doc_id)
     assert doc.topic_status == "ready"
-    assert {q["owner_id"] for q in questions} == {str(doc.owner_id)}
+    assert {r["owner_id"] for r in rows} == {str(doc.owner_id)}
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])

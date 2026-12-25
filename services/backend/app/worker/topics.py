@@ -1,4 +1,5 @@
-"""Write a document's sample questions and index their embeddings (after ingestion).
+"""Write a document's sample questions, overview and unrelated questions, and index their
+embeddings (after ingestion).
 
 The document is already usable while this runs. Until it is done, or if it fails, the
 topical guardrail is skipped for the document.
@@ -17,7 +18,16 @@ from sqlalchemy.orm import Session
 from app.clients.llm import make_gemini
 from app.config import WorkerSettings, get_worker_settings
 from app.db.models import Document
-from app.rag.topics import Topic, build_topics, fake_questions, write_questions
+from app.rag.topics import (
+    Profile,
+    Topic,
+    TopicError,
+    build_topics,
+    fake_profile,
+    fake_questions,
+    write_profile,
+    write_questions,
+)
 from app.worker.ingest import Resources, delete_chunks
 
 logger = logging.getLogger(__name__)
@@ -43,17 +53,18 @@ def _load_topics(search: OpenSearch, settings: WorkerSettings, doc_id: uuid.UUID
     return build_topics(chunks, settings.topic_max_chars, settings.topic_max_topics)
 
 
-def _questions(settings: WorkerSettings, topics: list[Topic]) -> list[list[str]]:
+def _write(settings: WorkerSettings, topics: list[Topic]) -> tuple[Profile, list[list[str]]]:
     if settings.llm_provider == "fake":
-        return fake_questions(topics)
+        return fake_profile(topics), fake_questions(topics)
     key = settings.gemini_api_key
     if settings.llm_provider != "gemini" or not (key and key.get_secret_value()):
         raise TopicsUnavailable("needs LLM_PROVIDER=gemini and GEMINI_API_KEY")
 
-    async def run() -> list[list[str]]:
+    async def run() -> tuple[Profile, list[list[str]]]:
         llm = make_gemini(key, settings.llm_model, settings.llm_timeout_s)
         try:
-            return await write_questions(llm, topics, settings.topic_batch_size)
+            profile = await write_profile(llm, topics, settings.overview_max_chars)
+            return profile, await write_questions(llm, topics, settings.topic_batch_size)
         finally:
             await llm.client.close()
 
@@ -81,9 +92,19 @@ def index_topics(document_id: uuid.UUID, r: Resources) -> int:
         owner_id = doc.owner_id
 
     topics = _load_topics(r.search, r.settings, document_id)
-    questions = _questions(r.settings, topics)
-    flat = [(t, q) for t, qs in zip(topics, questions, strict=True) for q in qs]
-    vectors = r.encoders.dense.encode_documents([q for _, q in flat])
+    if not topics:
+        raise TopicError("the document has no text")
+    profile, questions = _write(r.settings, topics)
+    rows = [
+        {"kind": "question", "topic": t.title, "question": q}
+        for t, qs in zip(topics, questions, strict=True)
+        for q in qs
+    ]
+    rows += [{"kind": "overview", "topic": p, "text": t} for p, t in profile.overview.items()]
+    rows += [{"kind": "unrelated", "question": q} for q in profile.unrelated]
+    vectors = r.encoders.dense.encode_documents(
+        [row.get("text") or row["question"] for row in rows]
+    )
 
     index = r.settings.topics_index
     delete_chunks(r.search, index, document_id)  # replace, never append
@@ -97,19 +118,19 @@ def index_topics(document_id: uuid.UUID, r: Resources) -> int:
                 "_source": {
                     "document_id": str(document_id),
                     "owner_id": str(owner_id),
-                    "topic": topic.title,
-                    "question": question,
+                    "position": i,
                     "dense_embedding": vector,
+                    **row,
                 },
             }
-            for i, ((topic, question), vector) in enumerate(zip(flat, vectors, strict=True))
+            for i, (row, vector) in enumerate(zip(rows, vectors, strict=True))
         ],
         refresh="wait_for",
     )
     if not set_topic_status(r, document_id, "ready"):
         delete_chunks(r.search, index, document_id)
         return 0
-    logger.info("document %s: %d questions for %d topics", document_id, len(flat), len(topics))
+    logger.info("document %s: %d examples for %d topics", document_id, len(rows), len(topics))
     return len(topics)
 
 

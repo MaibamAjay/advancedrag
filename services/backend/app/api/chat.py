@@ -1,8 +1,10 @@
 """POST /api/chat: question -> answer with citations; Server-Sent Events when stream=true.
 
-Pipeline: input guardrails (typing, secrets, PII, prompt injection) -> rewrite hook -> encode
-(dense + sparse, off the event loop) -> hybrid search with RRF -> rerank hook -> topical
-guardrail and no-answer guard -> generate -> citations.
+Pipeline: input guardrails (typing, secrets, PII, prompt injection) -> topical guardrail (block,
+rewrite the question, or go on; a follow-up is first completed from the conversation) -> encode
+(dense + sparse, off the event loop) -> hybrid search with RRF -> rerank hook -> no-answer guard
+-> generate -> citations. Requests about a whole document also get its AI-written overview as a
+source.
 
 A blocked question gets a normal response with `guardrail` set and no generated answer.
 """
@@ -13,7 +15,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -29,13 +31,13 @@ from app.db.models import Document
 from app.db.session import SessionDep
 from app.guardrails.base import Block, GuardName
 from app.guardrails.service import Checked, Guardrails
-from app.guardrails.topical import OFF_TOPIC, topic_similarity
+from app.guardrails.topical import OFF_TOPIC, TopicMatch, load_overviews, match_topic
+from app.guardrails.validation import NO_SUBJECT
 from app.logs import request_id_var
-from app.rag.embeddings import Encoders
+from app.rag.embeddings import Encoders, TokenWeights
 from app.rag.generation import NO_ANSWER, build_prompt, citations_for
 from app.rag.rerank import Reranker
 from app.rag.retrieval import (
-    QueryRewriter,
     RetrievedChunk,
     best_dense_similarity,
     build_hybrid_query,
@@ -44,16 +46,28 @@ from app.rag.retrieval import (
     sparse_subquery,
     subquery_ranks,
 )
+from app.rag.rewrite import UNRELATED, QueryRewriter, search_text, unmask
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["chat"])
+
+ABOUT_CHARS = 5000  # of the overview, shown to the rewriter: summary to authorship
+HISTORY_TURNS = 3  # the latest ones, to understand a follow-up
+HISTORY_ANSWER_CHARS = 800
+
+
+class HistoryTurn(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(max_length=20_000)
 
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     # Ask one of your documents only; None searches all of them.
     document_id: uuid.UUID | None = None
+    # The answered questions before this one, oldest first. Sent by the client: nothing is stored.
+    history: list[HistoryTurn] = Field(default=[], max_length=20)
     stream: bool = False
     debug: bool = False
 
@@ -65,6 +79,7 @@ class Citation(BaseModel):
     page_from: int | None
     page_to: int | None
     snippet: str
+    generated: bool = False  # from the AI-written overview, not the document's own words
 
 
 class Timings(BaseModel):
@@ -103,6 +118,8 @@ class ChatResponse(BaseModel):
     no_answer: bool  # nothing was generated: no relevant source, or a guardrail blocked it
     guardrail: GuardrailResult | None = None  # the check that blocked the question
     masked_pii: list[str] = []  # entity types hidden from the language model
+    # An unclear question as it was searched for, or a follow-up as a full question.
+    rewritten_question: str | None = None
     timings: Timings
     debug: list[DebugChunk] | None = None
 
@@ -118,6 +135,7 @@ class Retrieval:
     debug: list[DebugChunk] | None = field(default=None)
     block: Block | None = None
     masked: tuple[str, ...] = ()
+    rewritten: str | None = None
 
     @property
     def refusal(self) -> str:
@@ -131,6 +149,15 @@ def _blocked(checked: Checked) -> Retrieval:
 
 def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 1)
+
+
+async def _encode_query(encoders: Encoders, text: str) -> tuple[list[float], TokenWeights]:
+    # CPU-bound: run in the thread pool, never on the event loop.
+    dense, sparse = await asyncio.gather(
+        asyncio.to_thread(encoders.dense.encode_query, text),
+        asyncio.to_thread(encoders.sparse.encode_query, text),
+    )
+    return dense, sparse
 
 
 async def _retrieve(
@@ -154,21 +181,79 @@ async def _retrieve(
     search: AsyncOpenSearch = state.opensearch
     index = settings.opensearch_index
 
-    checked = await guardrails.check(body.question.strip(), state.llm)
+    checked = await guardrails.check(body.question.strip(), state.llm, bool(body.history))
     if checked.block:
         return _blocked(checked)
 
     # Search is local, so it uses the question as typed: a masked name could not be found.
-    question = rewriter.rewrite(body.question.strip())
+    question = body.question.strip()
+
+    async def match(text: str) -> TopicMatch | None:
+        # Compared with other questions, not passages: no query prefix.
+        vectors = await asyncio.to_thread(encoders.dense.encode_documents, [text])
+        return await match_topic(
+            session,
+            search,
+            settings.topics_index,
+            vectors[0],
+            state.request_vectors,
+            settings.topic_min_similarity,
+            owner_id,
+            body.document_id,
+        )
 
     start = time.perf_counter()
-    # CPU-bound: run in the thread pool, never on the event loop.
-    vector, tokens, topic_vectors = await asyncio.gather(
-        asyncio.to_thread(encoders.dense.encode_query, question),
-        asyncio.to_thread(encoders.sparse.encode_query, question),
-        # Compared with other questions, not passages: no query prefix.
-        asyncio.to_thread(encoders.dense.encode_documents, [question]),
+    topic = await match(question)
+    topic_ms = _ms(start)
+    asked = checked.text  # what the language model answers
+    follow_up: str | None = None
+    uncertain = topic is not None and topic.score <= settings.topic_rewrite_up_to
+    if body.history and (uncertain or checked.needs_history):
+        turns = [(t.question, t.answer[:HISTORY_ANSWER_CHARS]) for t in body.history]
+        history = await asyncio.to_thread(guardrails.check_history, turns[-HISTORY_TURNS:])
+        if history.turns:
+            follow_up = await rewriter.resolve(checked.text, history.turns)
+        if follow_up:
+            full = unmask(follow_up, (*history.values, *checked.values))
+            # It must be about the documents too: the conversation is no way around the check.
+            follow_up_topic = await match(full)
+            if follow_up_topic is None or follow_up_topic.score >= settings.topic_block_below:
+                topic, question, asked = follow_up_topic, search_text(full), follow_up
+            else:
+                follow_up = None
+    if checked.needs_history and not follow_up:
+        return _blocked(replace(checked, block=NO_SUBJECT))
+
+    off_topic = topic is not None and topic.score < settings.topic_block_below
+    unclear = (
+        topic is not None
+        and not off_topic
+        and not follow_up  # already rewritten
+        and topic.score <= settings.topic_rewrite_up_to
     )
+
+    overviews: list[RetrievedChunk] = []
+    rewritten: str | None = None
+    if topic and not off_topic and (topic.general or topic.overview or unclear):
+        overviews = await load_overviews(
+            session,
+            search,
+            settings.topics_index,
+            owner_id,
+            body.document_id if topic.general else topic.document_id,
+            settings.context_top_k,
+        )
+    if topic and unclear:
+        about = overviews[0].text[:ABOUT_CHARS] if overviews else ""
+        rewritten = await rewriter.rewrite(checked.text, about, topic.examples)
+        if rewritten == UNRELATED:  # the score was undecided, the language model was not
+            off_topic, rewritten, overviews = True, None, []
+        elif not (topic.general or topic.overview):
+            overviews = []  # only described the document to the rewriter
+
+    start = time.perf_counter()
+    vector, tokens = await _encode_query(encoders, question)
+    rewritten_query = await _encode_query(encoders, search_text(rewritten)) if rewritten else None
     encode_ms = _ms(start)
 
     start = time.perf_counter()
@@ -179,21 +264,24 @@ async def _retrieve(
         size=settings.context_top_k,
         candidates=settings.candidates_per_query,
         document_id=body.document_id,
+        rewritten=rewritten_query,
     )
-    chunks, similarity, topic = await asyncio.gather(
+    chunks, similarity = await asyncio.gather(
         hybrid_search(search, index, settings.opensearch_pipeline, query),
         best_dense_similarity(search, index, vector, owner_id, body.document_id),
-        topic_similarity(
-            session, search, settings.topics_index, topic_vectors[0], owner_id, body.document_id
-        ),
     )
-    search_ms = _ms(start)
+    if rewritten_query and similarity is not None:
+        other = await best_dense_similarity(
+            search, index, rewritten_query[0], owner_id, body.document_id
+        )
+        similarity = max(similarity, other or similarity)
+    search_ms = round(_ms(start) + topic_ms, 1)
 
     chunks = await reranker.rerank(question, chunks)
-    off_topic = topic is not None and topic < settings.topic_min_similarity
-    no_answer = (
-        off_topic or not chunks or similarity is None or similarity < settings.min_dense_similarity
-    )
+    # The overviews answer requests that resemble no single passage ("What are the key points?").
+    irrelevant = not chunks or similarity is None or similarity < settings.min_dense_similarity
+    no_answer = off_topic or (irrelevant and not overviews)
+    chunks = [*overviews, *chunks]
 
     debug = None
     if body.debug and chunks:
@@ -228,15 +316,19 @@ async def _retrieve(
         ]
 
     logger.info(
-        "retrieved %d chunks (best similarity %s, topic similarity %s, off_topic=%s, no_answer=%s)",
+        "retrieved %d chunks (best similarity %s, topic score %s, overviews=%d, rewritten=%s, "
+        "follow_up=%s, off_topic=%s, no_answer=%s)",
         len(chunks),
         None if similarity is None else round(similarity, 3),
-        None if topic is None else round(topic, 3),
+        None if topic is None else round(topic.score, 3),
+        len(overviews),
+        rewritten is not None,
+        follow_up is not None,
         off_topic,
         no_answer,
     )
     return Retrieval(
-        checked.text,
+        asked,
         chunks,
         reranker.reranked,
         no_answer,
@@ -245,6 +337,7 @@ async def _retrieve(
         debug,
         OFF_TOPIC if off_topic else None,
         checked.masked,
+        question if follow_up else rewritten,
     )
 
 
@@ -260,6 +353,7 @@ def _response(r: Retrieval, answer: str, generation_ms: float) -> ChatResponse:
                 page_from=c.chunk.page_from,
                 page_to=c.chunk.page_to,
                 snippet=c.snippet,
+                generated=c.chunk.generated,
             )
             for c in citations
         ],
@@ -269,6 +363,7 @@ def _response(r: Retrieval, answer: str, generation_ms: float) -> ChatResponse:
         if r.block
         else None,
         masked_pii=list(r.masked),
+        rewritten_question=r.rewritten,
         timings=Timings(encode=r.encode_ms, search=r.search_ms, generation=generation_ms),
         debug=r.debug,
     )

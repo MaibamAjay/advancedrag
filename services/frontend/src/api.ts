@@ -69,6 +69,7 @@ export interface Citation {
   page_from: number | null;
   page_to: number | null;
   snippet: string;
+  generated?: boolean; // from the AI-written overview, not the document's own words
 }
 
 export type GuardName = "prompt_validation" | "secrets" | "pii" | "prompt_injection" | "topical";
@@ -79,6 +80,7 @@ export interface ChatResponse {
   reranked: boolean;
   no_answer: boolean; // nothing was generated: no relevant source, or a guardrail blocked it
   guardrail?: { guard: GuardName; message: string } | null; // the check that blocked the question
+  rewritten_question?: string | null; // an unclear question, as it was searched for
   masked_pii?: string[]; // personal data hidden from the language model, e.g. "PERSON"
   timings: { encode: number; search: number; generation: number };
 }
@@ -95,6 +97,12 @@ export function pagesLabel(c: Pick<Citation, "page_from" | "page_to">): string {
   return `pp. ${c.page_from}–${c.page_to}`;
 }
 
+/** An answered question earlier in the conversation, so that follow-ups can be understood. */
+export interface HistoryTurn {
+  question: string;
+  answer: string;
+}
+
 /**
  * Ask a question and stream the answer (Server-Sent Events over a POST response).
  * Calls onToken for each piece of text; resolves with the final response.
@@ -104,12 +112,18 @@ export async function streamChat(
   onToken: (text: string) => void,
   signal?: AbortSignal,
   documentId?: string | null,
+  history: HistoryTurn[] = [],
 ): Promise<ChatResponse> {
   const response = await fetch("/api/chat", {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify({ question, stream: true, ...(documentId ? { document_id: documentId } : {}) }),
+    body: JSON.stringify({
+      question,
+      stream: true,
+      ...(documentId ? { document_id: documentId } : {}),
+      ...(history.length ? { history } : {}),
+    }),
     signal,
   });
   if (!response.ok || !response.body) {

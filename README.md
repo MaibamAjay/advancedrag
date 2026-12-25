@@ -50,8 +50,11 @@ Compose network.
    most 512 tokens;
 3. embeds each chunk with `BAAI/bge-base-en-v1.5` (dense) and the OpenSearch neural sparse
    model, then indexes it;
-4. in a second job, asks Gemini for two sample questions per topic (section) and indexes their
-   embeddings. The document can already be used while this runs.
+4. in a second job, asks Gemini for two sample questions per topic (section), an overview of the
+   whole document (summary, key points, conclusions, purpose, authors) and 20 unrelated
+   questions, and indexes their embeddings. The document can already be used while this runs.
+   Requests like "Summarize this document" are answered from the overview, which is marked as
+   AI-written in the sources.
 
 **Guardrails.** Every question is checked first, on this server:
 
@@ -61,16 +64,20 @@ Compose network.
 | Secrets | Yelp detect-secrets, plus Google, Hugging Face and `sk-` key formats | Passwords and access keys are blocked |
 | PII | Microsoft Presidio | Names, emails and phone numbers are masked for the LLM; card, bank and government ID numbers are blocked |
 | Prompt injection | Llama Prompt Guard 2 (86M) | Up to 45% safe, above 75% blocked, between: Gemini gives a second opinion |
-| Topical | Question compared with the sample questions of the documents | Off-topic questions are blocked |
+| Topical | Cosine similarity of the question to each document's related and unrelated examples gives a score from 0 to 1 | Below 0.45 blocked, 0.45 to 0.60 read by the LLM, which rewrites the question for the search or blocks it as unrelated, above 0.60 searched as asked |
+
+Follow-ups ("and abroad?") are read with the last three answers of the conversation, which the
+browser sends along: if they give the question a meaning, it is completed and checked again.
+Without a conversation it is blocked. The server stores no questions or answers.
 
 Prompt Guard 2 is a gated model: accept Meta's licence on
 [its page](https://huggingface.co/meta-llama/Llama-Prompt-Guard-2-86M), then set `HF_TOKEN` in
 `.env`. Until it loads, chat answers 503 and `/api/health` reports `guardrails: error`. To run
 without this one check, set `PROMPT_GUARD_PROVIDER=off`.
 
-Documents uploaded before the guardrails have no sample questions, so the topical check skips
-them. Write them with `docker compose exec worker python -m app.worker.topics` (one Gemini call
-per 10 topics).
+Documents uploaded before the guardrails, or before migration 005, have no such examples, so the
+topical check skips them. Write them with `docker compose exec worker python -m app.worker.topics` (one Gemini
+call per document plus one per 10 topics).
 
 **Questions.** The question is encoded with both models, and one OpenSearch `hybrid` query
 fuses the dense and sparse results with RRF, always filtered to the asking user's own
@@ -161,7 +168,8 @@ and names the variable. The most important ones:
 | `CANDIDATES_PER_QUERY`, `RRF_K`, `CONTEXT_TOP_K` | Retrieval: candidates per sub-query (30), RRF constant (60), chunks sent to the LLM (6) |
 | `HF_TOKEN` | Hugging Face token with access to Llama Prompt Guard 2 |
 | `PROMPT_GUARD_PROVIDER` | `local`, `fake` (tests) or `off` |
-| `TOPIC_MIN_SIMILARITY` | Topical guardrail: below this similarity to every sample question, block (0.5) |
+| `TOPIC_BLOCK_BELOW`, `TOPIC_REWRITE_UP_TO` | Topical score: block below the first (0.45), let the LLM rewrite or block the question up to the second (0.6) |
+| `TOPIC_MIN_SIMILARITY` | Similarity to a document's sample questions that gives a score of 0.5 (0.5) |
 | `MIN_DENSE_SIMILARITY` | No-answer guard: below this cosine similarity, answer "not in your documents" (0.45) |
 | `MAX_UPLOAD_MB`, `MAX_PAGES` | Upload limits (50 MB, 500 pages) |
 

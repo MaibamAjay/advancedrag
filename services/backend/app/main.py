@@ -24,11 +24,12 @@ from app.config import ApiSettings, get_api_settings
 from app.db.engine import make_async_engine
 from app.db.session import make_sessionmaker
 from app.guardrails.service import Guardrails, load_guardrails
+from app.guardrails.topical import RequestVectors
 from app.logs import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.rag.embeddings import Encoders, load_encoders
 from app.rag.rerank import NoopReranker
-from app.rag.retrieval import NoopRewriter
+from app.rag.rewrite import LLMRewriter
 from app.search.client import make_async_client
 from app.search.setup import check_search_ready, ensure_search
 from app.storage.base import LocalStorage
@@ -56,12 +57,14 @@ async def _load_models(app: FastAPI, settings: ApiSettings) -> None:
         encoders: Encoders = await asyncio.to_thread(
             load_encoders, settings, query_prefix=settings.dense_query_prefix
         )
+        request_vectors = await asyncio.to_thread(RequestVectors.encode, encoders.dense)
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.critical("could not load embedding models; shutting down", exc_info=True)
         os.kill(os.getpid(), signal.SIGTERM)
         return
+    app.state.request_vectors = request_vectors
     app.state.encoders = encoders
     logger.info("embedding models loaded (%s)", settings.embedding_provider)
 
@@ -165,7 +168,7 @@ def create_app(
     app.state.settings = settings
     app.state.oauth = build_oauth(settings, transport=oauth_transport)
     app.state.llm = llm or make_llm(settings)
-    app.state.query_rewriter = NoopRewriter()
+    app.state.query_rewriter = LLMRewriter(app.state.llm)
     app.state.reranker = NoopReranker()
 
     # Middleware added last runs first: RequestContext wraps everything.
