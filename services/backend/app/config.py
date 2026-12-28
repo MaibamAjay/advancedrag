@@ -49,6 +49,9 @@ class CommonSettings(DatabaseSettings):
     # Hybrid search pipeline (RRF rank constant)
     rrf_k: int = Field(default=60, gt=0)
 
+    # Personal data in questions (API) and documents (worker)
+    pii_min_score: float = Field(default=0.4, ge=0, le=1)  # Presidio confidence
+
     @property
     def topics_index(self) -> str:
         """Alias of the sample questions' index (topical guardrail)."""
@@ -90,7 +93,6 @@ class ApiSettings(CommonSettings):
 
     # Guardrails (app/guardrails)
     gibberish_max_score: float = Field(default=3.6, gt=0)  # Markov score; higher is stranger
-    pii_min_score: float = Field(default=0.4, ge=0, le=1)  # Presidio confidence
     # Topical score, 0 (unrelated) to 1 (related): see app/guardrails/topical.py.
     topic_min_similarity: float = Field(default=0.5, ge=-1, le=1)
     topic_block_below: float = Field(default=0.45, ge=0, le=1)

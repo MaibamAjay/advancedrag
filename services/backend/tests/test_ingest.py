@@ -17,6 +17,7 @@ from app.db.models import Document, User
 from app.rag.chunking import ApproxTokenCounter
 from app.rag.embeddings import load_encoders
 from app.rag.parsing import make_converter
+from app.rag.redaction import DocumentRedactor
 from app.search.client import make_async_client
 from app.search.setup import ensure_search
 from app.storage.base import LocalStorage
@@ -41,7 +42,9 @@ MARKDOWN = f"""# Handbook
 
 
 @pytest.fixture
-def resources(clean_db: None, clean_search: None, tmp_path) -> Iterator[Resources]:
+def resources(
+    clean_db: None, clean_search: None, tmp_path, redactor: DocumentRedactor
+) -> Iterator[Resources]:
     settings = WorkerSettings(storage_dir=str(tmp_path), chunk_max_tokens=128, docling_ocr=False)
 
     async def setup() -> None:
@@ -60,6 +63,7 @@ def resources(clean_db: None, clean_search: None, tmp_path) -> Iterator[Resource
         converter=make_converter(ocr=False),
         tokenizer=ApproxTokenCounter(),
         encoders=load_encoders(settings),
+        redactor=redactor,
     )
     search.close()
     engine.dispose()
@@ -185,3 +189,37 @@ def test_text_file_is_read_as_markdown(resources: Resources) -> None:
     chunks = indexed_chunks(resources, doc_id)
     assert chunks[0]["headings"] == ["Title"]
     assert "refunds" in chunks[0]["text"]
+
+
+def test_secrets_and_critical_pii_never_reach_the_index(
+    resources: Resources, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    content = (
+        b"# Access\n\nThe password: hunter22 opens it. Card 4111 1111 1111 1111. Ask Dana Lee."
+    )
+    doc_id = add_document(resources, "access.md", content)
+    assert ingest(doc_id, resources) is not None
+
+    (chunk,) = indexed_chunks(resources, doc_id)
+    assert chunk["text"] == "The password: <SECRET> opens it. Card <CREDIT_CARD>. Ask Dana Lee."
+    for value in ("hunter22", "4111"):
+        assert value not in str(chunk) and value not in caplog.text
+    assert "removed CREDIT_CARD 1, SECRET 1" in caplog.text
+    assert resources.storage.read(row(resources, doc_id).storage_key) == content
+
+
+def test_document_that_cannot_be_checked_fails(
+    resources: Resources, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.worker.tasks as tasks
+
+    def broken(_: str) -> None:
+        raise RuntimeError("betterleaks failed")
+
+    monkeypatch.setattr(tasks, "get_resources", lambda: resources)
+    monkeypatch.setattr(resources.redactor.secrets, "find", broken)
+    doc_id = add_document(resources, "handbook.md", MARKDOWN.encode())
+    ingest_document.run(str(doc_id))
+    assert row(resources, doc_id).status == "failed"
+    assert indexed_chunks(resources, doc_id) == []

@@ -46,11 +46,12 @@ Compose network.
 **Ingestion.** An upload is saved to the `uploads` volume and queued. The worker then:
 1. converts the file with Docling (PDF with layout, tables and OCR; DOCX, PPTX, HTML,
    Markdown, text);
-2. builds structure-aware chunks (one section, list or table each) and splits them to at
+2. removes secrets and critical personal data from the whole parsed document (see below);
+3. builds structure-aware chunks (one section, list or table each) and splits them to at
    most 512 tokens;
-3. embeds each chunk with `BAAI/bge-base-en-v1.5` (dense) and the OpenSearch neural sparse
+4. embeds each chunk with `BAAI/bge-base-en-v1.5` (dense) and the OpenSearch neural sparse
    model, then indexes it;
-4. in a second job, asks Gemini for two sample questions per topic (section), an overview of the
+5. in a second job, asks Gemini for two sample questions per topic (section), an overview of the
    whole document (summary, key points, conclusions, purpose, authors) and 20 unrelated
    questions, and indexes their embeddings. The document can already be used while this runs.
    Requests like "Summarize this document" are answered from the overview, which is marked as
@@ -65,6 +66,14 @@ Compose network.
 | PII | Microsoft Presidio | Names, emails and phone numbers are masked for the LLM; card, bank and government ID numbers are blocked |
 | Prompt injection | Llama Prompt Guard 2 (86M) | Up to 45% safe, above 75% blocked, between: Gemini gives a second opinion |
 | Topical | Cosine similarity of the question to each document's related and unrelated examples gives a score from 0 to 1 | Below 0.45 blocked, 0.45 to 0.60 read by the LLM, which rewrites the question for the search or blocks it as unrelated, above 0.60 searched as asked |
+
+**Documents.** The worker checks the whole parsed document with the same two local tools before
+chunking, so nothing they find reaches the index, the embeddings or the LLM. Secrets become
+`<SECRET>`; card, bank account and government ID numbers become `<CREDIT_CARD>`, `<US_SSN>` and so
+on. Names, emails and phone numbers stay, so you can ask about them. If the check fails, the
+document fails. Limits: detection is not perfect (a password without a digit, or in plain prose
+such as "my password is ...", is not found), the original file is stored and downloaded unchanged,
+and documents uploaded before this check must be deleted and uploaded again to be cleaned.
 
 Follow-ups ("and abroad?") are read with the last three answers of the conversation, which the
 browser sends along: if they give the question a meaning, it is completed and checked again.
@@ -268,7 +277,7 @@ npm run lint && npm run typecheck && npm test
 | Backend unit | Settings, sparse token maps, hybrid query building (owner filter on both sub-queries), prompts and citations, chunk splitting at every level, worker retry rules |
 | Backend API | Register/login/logout, sessions, rate limits, request ids, uploads (202/409/413/415), ownership (404 for other users' documents), chat (answers, streaming, no-answer, debug ranks, scoping to one document) |
 | Backend SSO | A fake OpenID provider: valid sign-in, bad state, wrong audience, expired token, wrong nonce, bad signature, Microsoft tenant rules, every linking rule |
-| Backend search and ingest | Index/alias/RRF setup, a user only retrieves their own chunks, Docling conversion, re-ingestion without duplicates, corrupt files |
+| Backend search and ingest | Index/alias/RRF setup, a user only retrieves their own chunks, Docling conversion, removal of secrets and critical PII, re-ingestion without duplicates, corrupt files |
 | Frontend (Vitest) | The API client always sends the session cookie; documents list statuses; citations show file and pages |
 | End to end | `eval/e2e.py` against a full stack |
 

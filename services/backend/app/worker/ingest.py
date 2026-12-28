@@ -1,7 +1,8 @@
 """The ingestion pipeline (sync, worker only).
 
-load file -> Docling convert -> structural chunks -> split to fit -> embed
-(dense + sparse) -> replace the document's chunks in OpenSearch -> mark ready.
+load file -> Docling convert -> remove secrets and critical PII -> structural chunks
+-> split to fit -> embed (dense + sparse) -> replace the document's chunks in OpenSearch
+-> mark ready.
 """
 
 import logging
@@ -19,6 +20,7 @@ from app.db.models import Document
 from app.rag.chunking import Chunk, TokenCounter, context_text, split_to_fit, structural_chunks
 from app.rag.embeddings import Encoders
 from app.rag.parsing import ParseError, convert
+from app.rag.redaction import DocumentRedactor
 from app.storage.base import Storage
 
 if TYPE_CHECKING:
@@ -40,6 +42,7 @@ class Resources:
     converter: "DocumentConverter"
     tokenizer: TokenCounter
     encoders: Encoders
+    redactor: DocumentRedactor
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,10 @@ def ingest(document_id: uuid.UUID, r: Resources) -> IngestResult | None:
 
     data = r.storage.read(storage_key)
     dl_doc = convert(r.converter, data, filename, r.settings.max_pages)
+    removed = r.redactor.redact(dl_doc)  # if this fails, the document fails: never unchecked
+    if removed:
+        counts = ", ".join(f"{kind} {n}" for kind, n in sorted(removed.items()))
+        logger.info("document %s: removed %s", document_id, counts)
     page_count = dl_doc.num_pages() or None
     chunks = chunk_document(dl_doc, r.settings, r.tokenizer)
     if not chunks:
