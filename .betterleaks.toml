@@ -1,0 +1,23 @@
+# Secret scan of this repository: pre-commit (.pre-commit-config.yaml) and CI (secrets.yml).
+# Betterleaks' built-in rules, minus the made-up values below. For a single line, add a
+# "betterleaks:allow" comment instead. Questions typed by users are checked with other rules:
+# services/backend/app/guardrails/betterleaks.toml.
+title = "advancedrag repository"
+minVersion = "v2.0.3"
+
+# true = not a leak. In tests only invented passwords are allowed: provider keys are still found.
+filter = '''
+(
+  finding["rule_id"] in ["generic-password", "generic-credential-uri"]
+  && matchesAny(attributes["path"], [`^services/[^/]+/tests/`])
+)
+|| (attributes["path"] == ".env.example" && finding["secret"] == "change-me")
+|| (
+  attributes["path"] == "services/frontend/src/pages/Login.tsx"
+  && finding["secret"] in ["new-password", "At least 8 characters", "Show password"]
+)
+|| finding["secret"] == "9aF3kLm7QxZ2vRt8YwB5nHc4JdP6sGe1UoTi"
+'''
+
+[extend]
+useDefault = true

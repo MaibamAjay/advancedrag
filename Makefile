@@ -1,5 +1,5 @@
 # Shortcuts for daily commands. On Windows without `make`, run the command lines directly.
-.PHONY: up down build logs ps migrate search-init test test-backend test-frontend test-slow eval e2e lint lint-workflows format reset-db config-prod
+.PHONY: up down build logs ps migrate search-init test test-backend test-frontend test-slow eval e2e lint lint-workflows scan-secrets format reset-db config-prod
 
 up:
 	docker compose up --build
@@ -52,6 +52,10 @@ lint:
 
 lint-workflows:
 	uvx --from actionlint-py actionlint .github/workflows/*.yml
+
+# Passwords and keys in any commit (CI runs the same).
+scan-secrets:
+	uv run --project services/backend --frozen --only-group secrets betterleaks git . --config=.betterleaks.toml --redact --no-banner
 
 format:
 	cd services/backend && uv run ruff format . && uv run ruff check --fix .

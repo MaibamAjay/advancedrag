@@ -61,7 +61,7 @@ Compose network.
 | Check | How | Result |
 | --- | --- | --- |
 | Prompt validation | Markov-chain gibberish detector, keyboard runs, too-short prompts | Blocked |
-| Secrets | Yelp detect-secrets, plus Google, Hugging Face and `sk-` key formats | Passwords and access keys are blocked |
+| Secrets | [Betterleaks](https://github.com/betterleaks/betterleaks), plus rules for keys and passwords inside a sentence ([betterleaks.toml](services/backend/app/guardrails/betterleaks.toml)) | Passwords and access keys are blocked |
 | PII | Microsoft Presidio | Names, emails and phone numbers are masked for the LLM; card, bank and government ID numbers are blocked |
 | Prompt injection | Llama Prompt Guard 2 (86M) | Up to 45% safe, above 75% blocked, between: Gemini gives a second opinion |
 | Topical | Cosine similarity of the question to each document's related and unrelated examples gives a score from 0 to 1 | Below 0.45 blocked, 0.45 to 0.60 read by the LLM, which rewrites the question for the search or blocks it as unrelated, above 0.60 searched as asked |
@@ -195,6 +195,21 @@ your host's `.venv` and `node_modules` never mix with the Linux ones. After a lo
 `uv add` or `uv remove`, run `uv sync --extra ingest` so Docling stays installed for the
 tests.
 
+### Secret scan before each commit
+
+[Betterleaks](https://github.com/betterleaks/betterleaks) checks staged files for passwords and
+keys. Turn it on once per clone:
+
+```sh
+cd services/backend
+uv run pre-commit install
+```
+
+CI runs the same scan over the whole history (`.github/workflows/secrets.yml`). For a made-up
+value, add a `betterleaks:allow` comment to its line, or an exception in
+[.betterleaks.toml](.betterleaks.toml). If a real key was committed, revoke it first: deleting it
+in a later commit does not remove it from the history.
+
 ## Daily commands
 
 `make` shortcuts are listed first. Without `make` (for example on Windows), run the command
@@ -209,6 +224,7 @@ next to each one.
 | `search-init` | `docker compose run --rm backend python -m app.search.setup` | Create the search index, alias and pipeline (the backend also does this at startup) |
 | `test` | see [Testing](#testing) | Backend tests + frontend lint, type check, tests |
 | `lint` | `uv run ruff check .` / `npm run lint` | Lint backend, eval scripts and frontend |
+| `scan-secrets` | see the [Makefile](Makefile) | Betterleaks over the whole Git history, as in CI |
 | `eval` | `python eval/run_eval.py` | Retrieval hit rate and latency |
 | `e2e` | `python eval/e2e.py` | Upload → ready → cited answer, against the running stack |
 | `reset-db` | `docker compose down -v` | **Deletes all volumes** (db, index, uploads, models); asks first |
