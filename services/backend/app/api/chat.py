@@ -7,7 +7,8 @@ rewrite the question, or go on; a follow-up is first completed from the conversa
 source.
 
 A blocked question gets a normal response with `guardrail` set and no generated answer.
-Every LLM call counts toward the user's limits (app/clients/usage.py); over a limit: 429.
+Every LLM call counts toward the user's and the application's limits (app/clients/usage.py); over a
+limit: 429.
 """
 
 import asyncio
@@ -27,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import CurrentUser, SettingsDep
 from app.clients.llm import LLMError
-from app.clients.usage import MeteredLLM
+from app.clients.usage import MeteredLLM, UsageLimitError
 from app.config import ApiSettings
 from app.db.models import Document
 from app.db.session import SessionDep
@@ -391,6 +392,9 @@ async def _stream(r: Retrieval, deltas: AsyncIterator[str] | None) -> AsyncItera
         async for delta in deltas:
             parts.append(delta)
             yield _sse("token", {"text": delta})
+    except UsageLimitError as exc:  # on a retry: too late for a 429
+        yield _sse("error", {"detail": exc.detail, "request_id": request_id_var.get()})
+        return
     except LLMError as exc:
         logger.error("llm stream failed: %s", exc)
         yield _sse(

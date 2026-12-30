@@ -22,6 +22,10 @@ x-app-env: &app-env
   LLM_PROVIDER: ${LLM_PROVIDER:-openai}
   LLM_MODEL: ${LLM_MODEL:?set in .env}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  # Limits on every LLM call of the application (the evaluator has the same three).
+  LLM_APP_RPM: ${LLM_APP_RPM:-14}
+  LLM_APP_TPM: ${LLM_APP_TPM:-220000}
+  LLM_APP_RPD: ${LLM_APP_RPD:-450}
 
 x-app-volumes: &app-volumes
   - uploads:/data/uploads
@@ -62,8 +66,7 @@ services:
       CANDIDATES_PER_QUERY: ${CANDIDATES_PER_QUERY:-30}
       CONTEXT_TOP_K: ${CONTEXT_TOP_K:-6}
       MIN_DENSE_SIMILARITY: ${MIN_DENSE_SIMILARITY:-0.45}
-      # Language model use per user (Gemini free tier, shared by two people at a time).
-      LLM_MAX_ACTIVE_USERS: ${LLM_MAX_ACTIVE_USERS:-2}
+      # Language model use per user, in the chat.
       LLM_USER_RPM: ${LLM_USER_RPM:-7}
       LLM_USER_TPM: ${LLM_USER_TPM:-100000}
       LLM_USER_RPH: ${LLM_USER_RPH:-20}
@@ -115,6 +118,9 @@ services:
       # Checked when a run starts, so the stack runs without them (CI uses fake providers).
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:?set in .env}
+      LLM_APP_RPM: ${LLM_APP_RPM:-14}
+      LLM_APP_TPM: ${LLM_APP_TPM:-220000}
+      LLM_APP_RPD: ${LLM_APP_RPD:-450}
       EVAL_JUDGE_MODEL: ${EVAL_JUDGE_MODEL:-}
       EVAL_USER_EMAIL: ${EVAL_USER_EMAIL:-eval@example.org}
       EVAL_USER_PASSWORD: ${EVAL_USER_PASSWORD:-}

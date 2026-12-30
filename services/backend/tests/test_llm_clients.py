@@ -150,3 +150,12 @@ async def test_gemini_reports_its_token_count() -> None:
     assert await llm.generate("i", "p", whole) == "Yes."
     assert [d async for d in llm.stream("i", "p", streamed)] == ["Yes."]
     assert whole.total_tokens == streamed.total_tokens == 130
+
+
+@pytest.mark.parametrize(("status", "retryable"), [(503, True), (429, False), (401, False)])
+async def test_each_attempt_is_one_request(status: int, retryable: bool) -> None:
+    """The SDK must not retry by itself: the usage limits would not see it."""
+    llm, seen = gemini(lambda _: httpx2.Response(status, json={"error": {"message": "no"}}))
+    with pytest.raises(LLMError) as error:
+        await llm.generate("i", "p")
+    assert error.value.retryable is retryable and len(seen) == 1

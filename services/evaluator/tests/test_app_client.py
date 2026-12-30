@@ -22,3 +22,11 @@ def test_other_errors_are_raised() -> None:
     with pytest.raises(AppError) as error:
         client.ask("q?")
     assert error.value.status == 502 and waits == []
+
+
+def test_the_daily_limit_is_not_waited_for() -> None:
+    limited = httpx.Response(429, json={"detail": "limit"}, headers={"Retry-After": "40000"})
+    client, waits = make_client(limited)
+    with pytest.raises(AppError):
+        client.ask("q?")
+    assert waits == []

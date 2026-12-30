@@ -2,14 +2,21 @@
 
 import json
 import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from redis import Redis
 
 import app.worker.tasks as tasks
-from app.clients.llm import LLMError
+import app.worker.topics as worker_topics
+from app.clients.llm import LLMError, Usage
+from app.clients.usage import UsageLimitError
+from app.config import WorkerSettings
 from app.guardrails.topical import topic_score
 from app.rag.topics import (
     OVERVIEW_PARTS,
+    PROFILE_INSTRUCTIONS,
     Topic,
     TopicError,
     build_topics,
@@ -166,6 +173,41 @@ def test_without_a_gemini_key_only_the_topics_fail(
     tasks.generate_topics.run(str(doc_id))
     doc = row(resources, doc_id)
     assert (doc.status, doc.topic_status) == ("ready", "failed")
+
+
+def test_worker_calls_count_toward_the_applications_limits(
+    clean_redis: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Gemini:
+        client = SimpleNamespace(close=AsyncMock())
+
+        async def generate(self, instructions: str, prompt: str, _usage: Usage) -> str:
+            if instructions == PROFILE_INSTRUCTIONS:
+                return json.dumps(PROFILE)
+            return reply(*range(1, prompt.count("### Topic") + 1))
+
+    monkeypatch.setattr(worker_topics, "make_gemini", lambda *_: Gemini())
+    settings = WorkerSettings(  # type: ignore[call-arg]
+        llm_provider="gemini", gemini_api_key="k", topic_batch_size=2
+    )
+    _, questions = worker_topics._write(settings, [Topic("t", "x")] * 5)
+    assert len(questions) == 5
+    redis = Redis.from_url(settings.redis_url)
+    assert redis.zcard("llm:calls:app") == 4  # the overview and three batches
+    assert redis.keys("llm:calls:user:*") == []
+    redis.close()
+
+
+def test_daily_limit_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(*_args: object) -> None:
+        raise UsageLimitError("No more today.", 40_000)
+
+    statuses: list[str] = []
+    monkeypatch.setattr(tasks, "get_resources", lambda: None)
+    monkeypatch.setattr(tasks, "index_topics", refused)
+    monkeypatch.setattr(tasks, "set_topic_status", lambda _r, _d, s: statuses.append(s))
+    tasks.generate_topics.run(str(uuid.uuid4()))
+    assert statuses == ["failed"]
 
 
 def test_llm_failure_is_retried_then_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:

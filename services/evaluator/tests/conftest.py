@@ -11,6 +11,7 @@ os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "YES")
 os.environ.setdefault("DEEPEVAL_DISABLE_DOTENV", "1")
 
 from evaluator.config import Settings  # noqa: E402
+from evaluator.quota import QuotaExhausted  # noqa: E402
 
 REPO_EVAL = Path(__file__).resolve().parents[3] / "eval"
 
@@ -35,6 +36,21 @@ class FakeRedis:
 
     def delete(self, key: str) -> None:
         self.data.pop(key, None)
+
+
+class FakeQuota:
+    """Stands in for AppQuota: always free, or used up."""
+
+    def __init__(self, exhausted: bool = False) -> None:
+        self.exhausted, self.taken, self.settled = exhausted, 0, 0
+
+    def take(self, prompt: str) -> None:
+        if self.exhausted:
+            raise QuotaExhausted("Daily limit reached. Resume tomorrow.")
+        self.taken += 1
+
+    def settle(self, call: None, response: Any) -> None:
+        self.settled += 1
 
 
 class FakeStore:

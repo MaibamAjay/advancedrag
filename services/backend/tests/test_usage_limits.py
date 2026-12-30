@@ -1,19 +1,37 @@
-"""Per-user language model limits, against a real Redis and through POST /api/chat."""
+"""Language model limits, against a real Redis and through POST /api/chat."""
 
 import asyncio
+import contextlib
 import os
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from opensearchpy import OpenSearch
 from redis.asyncio import Redis
 
-from app.clients.llm import FakeLLM, Usage
-from app.clients.usage import MeteredLLM, UsageLimiter, UsageLimitError
+from app.clients import usage
+from app.clients.llm import FakeLLM, LLMError, Usage
+from app.clients.usage import (
+    MeteredLLM,
+    UsageLimiter,
+    UsageLimitError,
+    day_key,
+    seconds_to_reset,
+)
 from app.config import ApiSettings
-from tests.test_chat_api import REFUND, ask, index_chunks, search, sign_in  # noqa: F401
+from app.evals.control import QUOTA_TZ
+from tests.test_chat_api import (  # noqa: F401
+    REFUND,
+    ask,
+    index_chunks,
+    parse_sse,
+    search,
+    sign_in,
+)
 
 QUESTION = "How many days do customers have to request a refund?"
 
@@ -81,22 +99,113 @@ async def test_tokens_per_minute_use_the_reported_count(
     await limiter.settle(second, Usage(60_000))  # more than estimated
     message, wait = await refused(limiter, user, 1)
     assert "100,000 AI tokens per minute" in message and wait == 50
-    assert await limiter.redis.ttl(f"llm:calls:{user}") > 0
+    assert await limiter.redis.ttl(f"llm:calls:user:{user}") > 0
     clock.now += wait
     await limiter.reserve(user, 40_000)
 
 
-async def test_two_active_users_per_minute(limiter: UsageLimiter, clock: Clock) -> None:
-    a, b, c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    await limiter.reserve(a, 10)
-    clock.now += 20
-    await limiter.reserve(b, 10)
-    message, wait = await refused(limiter, c)
-    assert "busy" in message and wait == 40  # when a's minute is over
-    await limiter.reserve(a, 10)  # active users go on, and a's minute starts again
-    assert (await refused(limiter, c))[1] == 40 + 20
+async def test_the_application_has_its_own_limits_per_minute(
+    limiter: UsageLimiter, clock: Clock
+) -> None:
+    for _ in range(14):  # any number of users
+        await limiter.reserve(uuid.uuid4(), 10)
+    message, wait = await refused(limiter, uuid.uuid4())
+    assert "busy" in message and wait == 60
+    await refused(limiter, None)  # the worker shares it
     clock.now += 60
-    await limiter.reserve(c, 10)
+    for _ in range(2):
+        await limiter.settle(await limiter.reserve(None, 10), Usage(100_000))
+    message, _ = await refused(limiter, uuid.uuid4(), 20_001)
+    assert "too much text" in message
+    await limiter.reserve(uuid.uuid4(), 20_000)
+
+
+async def test_the_application_has_a_daily_limit(limiter: UsageLimiter, clock: Clock) -> None:
+    clock.now = datetime(2026, 12, 30, 9, 0, tzinfo=QUOTA_TZ).timestamp()
+    for _ in range(450):
+        await limiter.reserve(None, 10)
+        clock.now += 5
+    message, wait = await refused(limiter, uuid.uuid4())
+    assert "for today" in message and "15 hours" in message
+    assert wait == 15 * 3600 - 450 * 5
+    clock.now += wait  # midnight in California
+    await limiter.reserve(uuid.uuid4(), 10)
+
+
+async def test_a_refused_call_is_not_counted(limiter: UsageLimiter, clock: Clock) -> None:
+    user = uuid.uuid4()
+    for _ in range(10):
+        with contextlib.suppress(UsageLimitError):
+            await limiter.reserve(user, 10)
+    assert await limiter.redis.get(day_key(clock.now)) == b"7"
+    assert await limiter.redis.zcard("llm:calls:app") == 7
+
+
+def test_the_day_has_the_right_length_when_the_clocks_change() -> None:
+    start = datetime(2026, 3, 8, tzinfo=QUOTA_TZ).timestamp()  # 23 hours long
+    assert seconds_to_reset(start) == 23 * 3600
+
+
+def test_the_evaluator_has_the_same_script() -> None:
+    ours = Path(usage.__file__).with_name("reserve_call.lua")
+    theirs = ours.parents[4] / "services/evaluator/evaluator/reserve_call.lua"
+    assert ours.read_text(encoding="utf-8") == theirs.read_text(encoding="utf-8")
+
+
+class FlakyLLM(FakeLLM):
+    """Fails the first calls."""
+
+    def __init__(self, *errors: LLMError) -> None:
+        super().__init__()
+        self.errors = list(errors)
+
+    async def generate(self, *args: object) -> str:
+        if self.errors:
+            raise self.errors.pop(0)
+        return "ok"
+
+    async def stream(self, *args: object) -> AsyncIterator[str]:
+        yield await self.generate()
+
+
+@pytest.fixture
+def pauses(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> list[float]:
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock.now += seconds
+
+    monkeypatch.setattr(usage.asyncio, "sleep", sleep)
+    return slept
+
+
+async def test_retries_are_counted(limiter: UsageLimiter, pauses: list[float]) -> None:
+    down = LLMError("503", retryable=True)
+    llm = MeteredLLM(FlakyLLM(down, down), limiter, None)
+    assert await llm.generate("i", "p") == "ok"
+    assert await limiter.redis.zcard("llm:calls:app") == 3
+    llm = MeteredLLM(FlakyLLM(down), limiter, None)
+    assert [d async for d in await llm.start_stream("i", "p")] == ["ok"]
+    assert await limiter.redis.zcard("llm:calls:app") == 5
+    for errors in ([down] * 3, [LLMError("quota")]):
+        with pytest.raises(LLMError):
+            await MeteredLLM(FlakyLLM(*errors), limiter, None).generate("i", "p")
+    assert await limiter.redis.zcard("llm:calls:app") == 9
+
+
+async def test_background_work_waits_for_the_minute_but_not_for_the_day(
+    limiter: UsageLimiter, clock: Clock, pauses: list[float]
+) -> None:
+    clock.now = datetime(2026, 12, 30, 9, 0, tzinfo=QUOTA_TZ).timestamp()
+    llm = MeteredLLM(FakeLLM(), limiter, None, max_wait_s=600)
+    for _ in range(15):
+        await llm.generate("i", "p")
+    assert pauses == [60]
+    await limiter.redis.set(day_key(clock.now), 450)
+    with pytest.raises(UsageLimitError):
+        await llm.generate("i", "p")
+    assert pauses == [60]
 
 
 async def test_parallel_calls_cannot_pass_the_limit(limiter: UsageLimiter) -> None:
@@ -136,7 +245,7 @@ def test_chat_over_the_limit_is_429(
     assert ask(client, "Who painted the Mona Lisa?").json()["no_answer"] is True
 
 
-def test_chat_third_active_user_is_429(
+def test_chat_over_the_applications_limit_is_429(
     client: TestClient,
     search: OpenSearch,  # noqa: F811
 ) -> None:
@@ -144,8 +253,28 @@ def test_chat_third_active_user_is_429(
     for name in ("a", "b", "c"):
         owner = sign_in(client, f"{name}@example.org")
         index_chunks(search, owner, "policies.pdf", [REFUND])
-        statuses.append(ask(client, QUESTION).status_code)
-    assert statuses == [200, 200, 429]
+        statuses += [ask(client, QUESTION).status_code for _ in range(5)]
+    assert statuses == [200] * 14 + [429]
+
+
+def test_limit_reached_while_streaming_is_an_error_event(
+    client: TestClient,
+    search: OpenSearch,  # noqa: F811
+    fake_llm: FakeLLM,
+) -> None:
+    owner = sign_in(client, "a@example.org")
+    index_chunks(search, owner, "policies.pdf", [REFUND])
+    for _ in range(6):
+        ask(client, QUESTION)
+
+    async def down(*_: object) -> AsyncIterator[str]:
+        raise LLMError("503", retryable=True)
+        yield ""
+
+    fake_llm.stream = down  # type: ignore[method-assign]
+    events = parse_sse(ask(client, QUESTION, stream=True).text)  # the retry is the 8th call
+    assert [k for k, _ in events] == ["error"]
+    assert "7 AI requests per minute" in events[0][1]["detail"]
 
 
 def test_second_opinion_counts_too(client: TestClient, fake_llm: FakeLLM) -> None:

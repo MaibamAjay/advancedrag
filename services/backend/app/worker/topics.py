@@ -16,6 +16,8 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.clients.llm import make_gemini
+from app.clients.redis import make_async_redis
+from app.clients.usage import MeteredLLM, UsageLimiter
 from app.config import WorkerSettings, get_worker_settings
 from app.db.models import Document
 from app.rag.topics import (
@@ -33,6 +35,7 @@ from app.worker.ingest import Resources, delete_chunks
 logger = logging.getLogger(__name__)
 
 MAX_CHUNKS = 10_000  # OpenSearch's result window
+MAX_WAIT_S = 600  # per LLM call, for the application's limits per minute
 
 
 class TopicsUnavailable(Exception):
@@ -61,12 +64,16 @@ def _write(settings: WorkerSettings, topics: list[Topic]) -> tuple[Profile, list
         raise TopicsUnavailable("needs LLM_PROVIDER=gemini and GEMINI_API_KEY")
 
     async def run() -> tuple[Profile, list[list[str]]]:
-        llm = make_gemini(key, settings.llm_model, settings.llm_timeout_s)
+        gemini = make_gemini(key, settings.llm_model, settings.llm_timeout_s)
+        redis = make_async_redis(settings.redis_url)
+        # Shares the application's limits with the chat, but uses none of the owner's own.
+        llm = MeteredLLM(gemini, UsageLimiter(redis, settings), None, MAX_WAIT_S)
         try:
             profile = await write_profile(llm, topics, settings.overview_max_chars)
             return profile, await write_questions(llm, topics, settings.topic_batch_size)
         finally:
-            await llm.client.close()
+            await gemini.client.close()
+            await redis.aclose()
 
     return asyncio.run(run())
 

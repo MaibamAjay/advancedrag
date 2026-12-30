@@ -3,6 +3,9 @@
 - `openai`: OpenAI Responses API, model from LLM_MODEL.
 - `gemini`: Google Gemini through its OpenAI-compatible Chat Completions endpoint.
 - `fake`: deterministic, for tests and the end-to-end CI run (no network).
+
+The SDK's own retries are off: each would be a call that the usage limits do not see. `MeteredLLM`
+(app/clients/usage.py) retries and counts.
 """
 
 import logging
@@ -12,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx2
-from openai import AsyncOpenAI, OpenAIError
+from openai import APIConnectionError, AsyncOpenAI, InternalServerError, OpenAIError
 from pydantic import SecretStr
 
 from app.config import ApiSettings
@@ -22,6 +25,15 @@ logger = logging.getLogger(__name__)
 
 class LLMError(Exception):
     """The model could not produce an answer (network, quota, refusal, ...)."""
+
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable  # may work if asked again at once
+
+
+def _failed(exc: OpenAIError) -> LLMError:
+    retryable = isinstance(exc, APIConnectionError | InternalServerError)
+    return LLMError(type(exc).__name__, retryable)
 
 
 @dataclass
@@ -54,7 +66,7 @@ class LLMClient(Protocol):
 
 class OpenAILLM:
     def __init__(self, api_key: str, model: str, timeout_s: float) -> None:
-        self.client = AsyncOpenAI(api_key=api_key, timeout=timeout_s, max_retries=2)
+        self.client = AsyncOpenAI(api_key=api_key, timeout=timeout_s, max_retries=0)
         self.model = model
 
     async def generate(self, instructions: str, prompt: str, usage: Usage | None = None) -> str:
@@ -63,7 +75,7 @@ class OpenAILLM:
                 model=self.model, instructions=instructions, input=prompt
             )
         except OpenAIError as exc:
-            raise LLMError(type(exc).__name__) from exc
+            raise _failed(exc) from exc
         if usage:
             usage.read(response.usage)
         return response.output_text
@@ -83,7 +95,7 @@ class OpenAILLM:
                 elif event.type in ("response.failed", "error"):
                     raise LLMError(f"stream event {event.type}")
         except OpenAIError as exc:
-            raise LLMError(type(exc).__name__) from exc
+            raise _failed(exc) from exc
 
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
@@ -108,7 +120,7 @@ class ChatCompletionsLLM:
             api_key=api_key,
             base_url=base_url,
             timeout=timeout_s,
-            max_retries=2,
+            max_retries=0,
             http_client=http_client,
         )
         self.model = model
@@ -127,7 +139,7 @@ class ChatCompletionsLLM:
                 messages=self._messages(instructions, prompt),  # type: ignore[arg-type]
             )
         except OpenAIError as exc:
-            raise LLMError(type(exc).__name__) from exc
+            raise _failed(exc) from exc
         # A non-JSON reply (e.g. plain text "OK") comes back from the SDK as a bare string.
         choices = getattr(response, "choices", None)
         if not choices:
@@ -159,7 +171,7 @@ class ChatCompletionsLLM:
             if not produced:  # a non-stream reply parses as an empty event stream
                 raise LLMError("the model endpoint returned no answer")
         except OpenAIError as exc:
-            raise LLMError(type(exc).__name__) from exc
+            raise _failed(exc) from exc
 
 
 _SOURCE_HEADER = re.compile(r"^\[(\d+)\] ", re.MULTILINE)

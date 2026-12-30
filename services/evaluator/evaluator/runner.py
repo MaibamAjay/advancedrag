@@ -15,11 +15,13 @@ from evaluator.app_client import AppClient, AppError
 from evaluator.config import Settings
 from evaluator.golden import DOCUMENTS, load_cases, select
 from evaluator.judge import Budget, DailyCounter, GeminiJudge, StopRun
+from evaluator.quota import AppQuota
 from evaluator.scoring import score_case, summarize
 from evaluator.store import Store
 
 logger = logging.getLogger(__name__)
 
+APP_LIMIT = "The app's daily limit of Gemini calls was reached. Resume tomorrow."
 APP_LLM_FAILED = "The app's Gemini call failed (quota?). Resume later."
 
 
@@ -55,6 +57,7 @@ def run_offline(
         settings.judge_model,
         settings.gemini_api_key.get_secret_value(),
         budget,
+        AppQuota(redis, settings),
         settings.eval_cache_dir / "judge",
     )
     app = app or AppClient(settings.app_url)
@@ -86,6 +89,9 @@ def run_offline(
                 except AppError as exc:
                     if exc.status == 502:  # the app's Gemini call failed: most likely quota
                         raise StopRun(APP_LLM_FAILED) from None
+                    if exc.status == 429:  # AppClient waits for the shorter limits
+                        budget.refund("chat")
+                        raise StopRun(APP_LIMIT) from None
                     raise
                 if response["no_answer"]:
                     budget.refund("chat")

@@ -1,96 +1,63 @@
-"""Limits on each user's language model use, so that a few people can share one small quota.
+"""Limits on language model use, below the quota of the Gemini project.
 
 Every call to the model counts, not every question: a question makes one call for its answer and
 up to three more (injection second opinion, follow-up, rewrite). Questions answered without the
-model cost nothing. Four limits, all over sliding windows in Redis:
-- LLM_MAX_ACTIVE_USERS: people whose calls fall in the same minute,
-- LLM_USER_RPM and LLM_USER_TPM: one user's calls and tokens (prompt + reply) per minute,
-- LLM_USER_RPH: one user's calls per hour.
+model cost nothing. Retries are calls too, so they are made here and not by the SDK.
 
-A call is recorded before it is made, with its prompt's estimated tokens; the provider's own count
-replaces the estimate afterwards. So one reply can go over the token limit; the next call waits.
+- The whole application: LLM_APP_RPM and LLM_APP_TPM (calls and tokens per minute) and
+  LLM_APP_RPD (calls per day, until midnight Pacific time, when Gemini's quota resets). The chat,
+  the worker and the evaluator's judge (services/evaluator/evaluator/quota.py) share these.
+- Each user in the chat: LLM_USER_RPM, LLM_USER_TPM (per minute) and LLM_USER_RPH (per hour).
+
+Minutes and hours are sliding windows in Redis (reserve_call.lua). A call is recorded before it is
+made, with its prompt's estimated tokens; the provider's own count (prompt + reply) replaces the
+estimate afterwards. So one reply can go over a token limit; the next call waits.
 """
 
+import asyncio
 import logging
 import math
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from fastapi import HTTPException, status
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from app.clients.llm import LLMClient, Usage
-from app.config import ApiSettings
+from app.clients.llm import LLMClient, LLMError, Usage
+from app.config import CommonSettings
+from app.evals.control import QUOTA_TZ
 
 logger = logging.getLogger(__name__)
 
-HOUR_S = 3600
-ACTIVE_KEY = "llm:active"  # sorted set: user id -> time of their latest call
+# Keep the keys in step with services/evaluator/evaluator/quota.py.
+APP_CALLS_KEY = "llm:calls:app"
+_RESERVE = Path(__file__).with_name("reserve_call.lua").read_text(encoding="utf-8")
 
-# Checks every limit and records the call in one step, so parallel questions cannot slip past.
-# The user's calls are a sorted set: "<call id>:<tokens>" -> time.
-# Returns {"", 0}, or the limit that takes longest to clear and the seconds until it does.
-_RESERVE = """
-local calls_key, active_key = KEYS[1], KEYS[2]
-local now, user, call_id = tonumber(ARGV[1]), ARGV[2], ARGV[3]
-local tokens, max_users = tonumber(ARGV[4]), tonumber(ARGV[5])
-local rpm, tpm, rph = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8])
+ATTEMPTS = 3
+RETRY_DELAY_S = 0.5  # doubles each time
 
-redis.call('ZREMRANGEBYSCORE', calls_key, '-inf', now - 3600)
-redis.call('ZREMRANGEBYSCORE', active_key, '-inf', now - 60)
 
-local reason, wait = '', 0
-local function blocked(name, free_at)
-  if free_at - now > wait then reason, wait = name, free_at - now end
-end
+def day_key(now: float) -> str:
+    return f"llm:day:{datetime.fromtimestamp(now, QUOTA_TZ):%Y-%m-%d}"
 
-local flat = redis.call('ZRANGE', calls_key, 0, -1, 'WITHSCORES')
-local hour, minute, used = {}, {}, 0
-for i = 1, #flat, 2 do
-  local at = tonumber(flat[i + 1])
-  hour[#hour + 1] = at
-  if at > now - 60 then
-    local spent = tonumber(string.match(flat[i], ':(%d+)$'))
-    minute[#minute + 1] = {at = at, tokens = spent}
-    used = used + spent
-  end
-end
 
-if #hour >= rph then blocked('hour', hour[#hour - rph + 1] + 3600) end
-if #minute >= rpm then blocked('minute', minute[#minute - rpm + 1].at + 60) end
-if used + tokens > tpm then
-  local left, free_at = used, now + 60
-  for _, call in ipairs(minute) do
-    left = left - call.tokens
-    free_at = call.at + 60
-    if left + tokens <= tpm then break end
-  end
-  blocked('tokens', free_at)
-end
-if not redis.call('ZSCORE', active_key, user) then
-  local active = redis.call('ZRANGE', active_key, 0, -1, 'WITHSCORES')
-  local n = #active / 2
-  if n >= max_users then
-    blocked('users', tonumber(active[2 * (n - max_users + 1)]) + 60)
-  end
-end
-if reason ~= '' then return {reason, math.ceil(wait)} end
-
-redis.call('ZADD', calls_key, ARGV[1], call_id .. ':' .. ARGV[4])
-redis.call('EXPIRE', calls_key, 3600)
-redis.call('ZADD', active_key, ARGV[1], user)
-redis.call('EXPIRE', active_key, 60)
-return {'', 0}
-"""
+def seconds_to_reset(now: float) -> int:
+    """Until the next midnight Pacific time."""
+    today = datetime.fromtimestamp(now, QUOTA_TZ).date()
+    midnight = datetime.combine(today + timedelta(days=1), datetime.min.time(), QUOTA_TZ)
+    return max(math.ceil(midnight.timestamp() - now), 1)
 
 
 class UsageLimitError(HTTPException):
     """429 with Retry-After. Not an LLMError: no fallback may hide it."""
 
     def __init__(self, message: str, retry_after_s: int) -> None:
+        self.retry_after_s = retry_after_s
         super().__init__(
             status.HTTP_429_TOO_MANY_REQUESTS,
             f"{message} Please try again in {_duration(retry_after_s)}.",
@@ -101,7 +68,9 @@ class UsageLimitError(HTTPException):
 def _duration(seconds: int) -> str:
     if seconds <= 90:
         return f"{seconds} second{'' if seconds == 1 else 's'}"
-    return f"{math.ceil(seconds / 60)} minutes"
+    if seconds <= 90 * 60:
+        return f"{math.ceil(seconds / 60)} minutes"
+    return f"{math.ceil(seconds / 3600)} hours"
 
 
 def estimate_tokens(text: str) -> int:
@@ -111,7 +80,7 @@ def estimate_tokens(text: str) -> int:
 
 @dataclass(frozen=True)
 class Reservation:
-    key: str
+    keys: tuple[str, ...]
     call_id: str
     at: float
     tokens: int
@@ -119,7 +88,7 @@ class Reservation:
 
 class UsageLimiter:
     def __init__(
-        self, redis: Redis, settings: ApiSettings, clock: Callable[[], float] = time.time
+        self, redis: Redis, settings: CommonSettings, clock: Callable[[], float] = time.time
     ) -> None:
         self.redis, self.settings, self.clock = redis, settings, clock
         self._reserve = redis.register_script(_RESERVE)
@@ -127,28 +96,36 @@ class UsageLimiter:
     def _message(self, reason: str) -> str:
         s = self.settings
         return {
-            "users": "The assistant is busy with other people's questions.",
-            "minute": f"You have reached the limit of {s.llm_user_rpm} AI requests per minute.",
-            "tokens": f"You have reached the limit of {s.llm_user_tpm:,} AI tokens per minute.",
-            "hour": f"You have reached the limit of {s.llm_user_rph} AI requests per hour.",
+            "app_minute": "The assistant is busy: too many AI requests in the last minute.",
+            "app_tokens": "The assistant is busy: too much text processed in the last minute.",
+            "app_day": "The assistant has used all its AI requests for today.",
+            "user_minute": f"You have reached the limit of {s.llm_user_rpm} AI requests per "
+            "minute.",
+            "user_tokens": f"You have reached the limit of {s.llm_user_tpm:,} AI tokens per "
+            "minute.",
+            "user_hour": f"You have reached the limit of {s.llm_user_rph} AI requests per hour.",
         }[reason]
 
-    async def reserve(self, user_id: uuid.UUID, tokens: int) -> Reservation | None:
-        """Record one call, or raise UsageLimitError.
+    async def reserve(self, user_id: uuid.UUID | None, tokens: int) -> Reservation | None:
+        """Record one call, or raise UsageLimitError. Without a user only the application's limits
+        apply.
 
         Like the login limit, allows the call if Redis is unreachable, and logs it (None).
         """
-        s = self.settings
-        call = Reservation(f"llm:calls:{user_id}", uuid.uuid4().hex, self.clock(), tokens)
+        s, now = self.settings, self.clock()
+        calls = (APP_CALLS_KEY, *([f"llm:calls:user:{user_id}"] if user_id else []))
+        call = Reservation(calls, uuid.uuid4().hex, now, tokens)
         try:
             reason, wait = await self._reserve(
-                keys=[call.key, ACTIVE_KEY],
+                keys=[calls[0], day_key(now), *calls[1:]],
                 args=[
-                    repr(call.at),
-                    str(user_id),
+                    repr(now),
                     call.call_id,
                     tokens,
-                    s.llm_max_active_users,
+                    seconds_to_reset(now),
+                    s.llm_app_rpm,
+                    s.llm_app_tpm,
+                    s.llm_app_rpd,
                     s.llm_user_rpm,
                     s.llm_user_tpm,
                     s.llm_user_rph,
@@ -164,43 +141,89 @@ class UsageLimiter:
 
     async def settle(self, call: Reservation | None, usage: Usage) -> None:
         """Replace the estimate with the provider's count, when it sent one."""
-        if call is None or usage.total_tokens is None:
+        if call is None or usage.total_tokens in (None, call.tokens):
             return
         try:
             async with self.redis.pipeline(transaction=True) as pipe:
-                # Add first: removing the only member would delete the key and its expiry.
-                pipe.zadd(call.key, {f"{call.call_id}:{usage.total_tokens}": call.at})
-                if usage.total_tokens != call.tokens:
-                    pipe.zrem(call.key, f"{call.call_id}:{call.tokens}")
-                pipe.expire(call.key, HOUR_S)
+                for key, window in zip(call.keys, (60, 3600), strict=False):
+                    # Add first: removing the only member would delete the key and its expiry.
+                    pipe.zadd(key, {f"{call.call_id}:{usage.total_tokens}": call.at})
+                    pipe.zrem(key, f"{call.call_id}:{call.tokens}")
+                    pipe.expire(key, window)
                 await pipe.execute()
         except RedisError as exc:
             logger.warning("llm token count not saved: %s", type(exc).__name__)
 
 
 class MeteredLLM:
-    """The language model as one user may use it: every call is checked and counted."""
+    """The language model with every call checked and counted, for one user or for none.
 
-    def __init__(self, llm: LLMClient, limiter: UsageLimiter, user_id: uuid.UUID) -> None:
+    Over a limit it raises UsageLimitError, unless the limit clears within `max_wait_s`: then it
+    waits (background work, where nobody is looking at the screen).
+    """
+
+    def __init__(
+        self,
+        llm: LLMClient,
+        limiter: UsageLimiter,
+        user_id: uuid.UUID | None,
+        max_wait_s: int = 0,
+    ) -> None:
         self.llm, self.limiter, self.user_id = llm, limiter, user_id
+        self.max_wait_s = max_wait_s
 
     async def _reserve(self, instructions: str, prompt: str) -> Reservation | None:
-        return await self.limiter.reserve(self.user_id, estimate_tokens(instructions + prompt))
+        tokens, waited = estimate_tokens(instructions + prompt), 0
+        while True:
+            try:
+                return await self.limiter.reserve(self.user_id, tokens)
+            except UsageLimitError as exc:
+                waited += exc.retry_after_s
+                if waited > self.max_wait_s:
+                    raise
+                await asyncio.sleep(exc.retry_after_s)
 
     async def generate(self, instructions: str, prompt: str) -> str:
-        call, usage = await self._reserve(instructions, prompt), Usage()
-        text = await self.llm.generate(instructions, prompt, usage)
-        await self.limiter.settle(call, usage)
-        return text
+        for attempt in range(1, ATTEMPTS + 1):
+            call, usage = await self._reserve(instructions, prompt), Usage()
+            try:
+                text = await self.llm.generate(instructions, prompt, usage)
+            except LLMError as exc:
+                await _pause_or_raise(exc, attempt)
+            else:
+                await self.limiter.settle(call, usage)
+                return text
+        raise AssertionError("unreachable")
 
     async def start_stream(self, instructions: str, prompt: str) -> AsyncIterator[str]:
-        """Checks the limits now, while the response can still be a 429, then streams."""
-        call = await self._reserve(instructions, prompt)
+        """Checks the limits now, while the response can still be a 429, then streams.
+
+        A retry while streaming can still raise UsageLimitError.
+        """
+        first = await self._reserve(instructions, prompt)
 
         async def deltas() -> AsyncIterator[str]:
-            usage = Usage()
-            async for delta in self.llm.stream(instructions, prompt, usage):
-                yield delta
-            await self.limiter.settle(call, usage)
+            call = first
+            for attempt in range(1, ATTEMPTS + 1):
+                usage, started = Usage(), False
+                try:
+                    async for delta in self.llm.stream(instructions, prompt, usage):
+                        started = True
+                        yield delta
+                except LLMError as exc:
+                    if started:  # part of the answer is already on the screen
+                        raise
+                    await _pause_or_raise(exc, attempt)
+                    call = await self._reserve(instructions, prompt)
+                else:
+                    await self.limiter.settle(call, usage)
+                    return
 
         return deltas()
+
+
+async def _pause_or_raise(exc: LLMError, attempt: int) -> None:
+    if not exc.retryable or attempt == ATTEMPTS:
+        raise exc
+    logger.warning("llm call failed (%s), attempt %d", exc, attempt)
+    await asyncio.sleep(RETRY_DELAY_S * 2 ** (attempt - 1))

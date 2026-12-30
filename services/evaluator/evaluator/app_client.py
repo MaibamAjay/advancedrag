@@ -12,6 +12,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 SESSION_COOKIE = "session"  # app.auth.tokens
+MAX_WAIT_S = 3600  # the longest per-user limit is per hour
 
 
 class AppError(RuntimeError):
@@ -100,7 +101,8 @@ class AppClient:
     def ask(self, question: str) -> dict[str, Any]:
         """Debug mode: the response includes the retrieved chunks with their text.
 
-        The app's per-user limits apply to the eval user too: wait until they allow the question.
+        The app's usage limits apply to the eval user too: wait for those per minute and hour. The
+        daily one is raised as an AppError.
         """
         while True:
             try:
@@ -108,7 +110,7 @@ class AppClient:
                     "POST", "/chat", json={"question": question, "debug": True}
                 ).json()
             except AppError as exc:
-                if exc.status != 429 or exc.retry_after_s is None:
+                if exc.status != 429 or not 0 < (exc.retry_after_s or 0) <= MAX_WAIT_S:
                     raise
                 logger.info("app usage limit reached; waiting %d s", exc.retry_after_s)
                 self.sleep(exc.retry_after_s)

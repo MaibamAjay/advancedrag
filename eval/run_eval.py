@@ -42,7 +42,7 @@ def ask_timed(client: Client, question: str) -> tuple[dict[str, Any], float]:
         try:
             response = client.ask(question, debug=True)
         except ApiError as exc:
-            if exc.status != 429 or not exc.retry_after:
+            if exc.status != 429 or int(exc.retry_after or 7200) > 3600:  # not today
                 raise
             print(f"usage limit reached; waiting {exc.retry_after} s", file=sys.stderr)
             time.sleep(int(exc.retry_after))

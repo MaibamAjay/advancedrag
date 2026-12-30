@@ -46,6 +46,16 @@ class CommonSettings(DatabaseSettings):
     dense_dim: int = Field(default=768, gt=0)
     sparse_model: str = "opensearch-project/opensearch-neural-sparse-encoding-doc-v3-distill"
 
+    # Language model use (app/clients/usage.py), a little below Gemini's free tier: 15 calls and
+    # 250,000 tokens a minute, 500 calls a day. The evaluator has the same three.
+    llm_app_rpm: int = Field(default=14, gt=0)
+    llm_app_tpm: int = Field(default=220_000, gt=0)
+    llm_app_rpd: int = Field(default=450, gt=0)
+    # Per user, in the chat: calls and tokens a minute, calls an hour.
+    llm_user_rpm: int = Field(default=7, gt=0)
+    llm_user_tpm: int = Field(default=100_000, gt=0)
+    llm_user_rph: int = Field(default=20, gt=0)
+
     # Hybrid search pipeline (RRF rank constant)
     rrf_k: int = Field(default=60, gt=0)
 
@@ -90,13 +100,6 @@ class ApiSettings(CommonSettings):
     # Calibrated on bge-base-en-v1.5: related questions ~0.6-0.75, unrelated ~0.3-0.35.
     min_dense_similarity: float = Field(default=0.45, ge=-1.0, le=1.0)
     llm_timeout_s: float = Field(default=60.0, gt=0)
-
-    # Language model use per user (app/clients/usage.py). Defaults share Gemini's free tier
-    # (15 requests a minute, 500 a day) between two people at a time.
-    llm_max_active_users: int = Field(default=2, gt=0)  # with calls in the same minute
-    llm_user_rpm: int = Field(default=7, gt=0)
-    llm_user_tpm: int = Field(default=100_000, gt=0)
-    llm_user_rph: int = Field(default=20, gt=0)
 
     # Guardrails (app/guardrails)
     gibberish_max_score: float = Field(default=3.6, gt=0)  # Markov score; higher is stranger
