@@ -102,6 +102,18 @@ def test_critical_pii_is_removed_and_contacts_stay(clean) -> None:
     assert removed == {"CREDIT_CARD": 1, "IBAN_CODE": 1, "US_BANK_NUMBER": 1}
 
 
+def test_text_inside_a_picture_is_checked(redactor: DocumentRedactor) -> None:
+    from docling_core.types.doc import DocItemLabel, DoclingDocument
+
+    doc = DoclingDocument(name="screenshot")
+    picture = doc.add_picture()
+    for line in ("Guest wifi", "password: hunter22", f"Card {CARD}"):
+        doc.add_text(DocItemLabel.TEXT, line, parent=picture)
+    assert redactor.redact(doc) == {"SECRET": 1, "CREDIT_CARD": 1}
+    [chunk] = structural_chunks(doc)
+    assert chunk.text == "Guest wifi\npassword: <SECRET>\nCard <CREDIT_CARD>"
+
+
 def test_ordinary_document_is_unchanged(redactor: DocumentRedactor, converter) -> None:
     source = (
         "# Passwords\n\nPasswords must be at least 14 characters long. Order 123456789012.\n\n"

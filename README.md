@@ -47,8 +47,8 @@ Compose network.
 1. converts the file with Docling (PDF with layout, tables and OCR; DOCX, PPTX, HTML,
    Markdown, text);
 2. removes secrets and critical personal data from the whole parsed document (see below);
-3. builds structure-aware chunks (one section, list or table each) and splits them to at
-   most 512 tokens;
+3. builds structure-aware chunks (one section, list or table each, with the text found inside
+   PDF pictures such as charts) and splits them to at most 512 tokens;
 4. embeds each chunk with `BAAI/bge-base-en-v1.5` (dense) and the OpenSearch neural sparse
    model, then indexes it;
 5. in a second job, asks Gemini for two sample questions per topic (section), an overview of the

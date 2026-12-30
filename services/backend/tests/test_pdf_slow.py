@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.config import WorkerSettings
-from app.rag.chunking import HfTokenCounter, context_text
+from app.rag.chunking import HfTokenCounter, context_text, structural_chunks
 from app.rag.parsing import convert, make_converter
 from app.worker.ingest import chunk_document
 
@@ -59,3 +59,13 @@ def test_scanned_pdf_text_comes_from_ocr() -> None:
     text = doc.export_to_markdown().lower()
     assert "safety inspection" in text
     assert "extinguishers" in text
+
+
+def test_text_inside_a_chart_reaches_the_chunks() -> None:
+    doc = convert(make_converter(ocr=True), (FIXTURES / "chart.pdf").read_bytes(), "chart.pdf", 500)
+    assert doc.pictures, "the layout model sees the chart as a picture"
+    chunks = structural_chunks(doc)
+    text = "\n".join(chunk.text for chunk in chunks)
+    for label in ("Zebra revenue by region", "Norway", "Kenya", "Peru", "2940"):
+        assert text.count(label) == 1, label
+    assert not any("Zebra" in heading for chunk in chunks for heading in chunk.headings)
