@@ -238,17 +238,19 @@ next to each one.
 | `e2e` | `python eval/e2e.py` | Upload → ready → cited answer, against the running stack |
 | `reset-db` | `docker compose down -v` | **Deletes all volumes** (db, index, uploads, models); asks first |
 
-## The three Compose files
+## The Compose files
 
 | File | Loaded | Contains |
 | --- | --- | --- |
 | `docker-compose.yml` | Always | All eight services, volumes, health checks, the environment each service gets. Only the proxy publishes a port (8080). |
 | `docker-compose.override.yml` | Automatically by `docker compose up` (development) | Bind mounts and hot reload, dependency sync at start, and localhost-only ports for the backend (8000), Postgres (5433), OpenSearch (9200) and Redis (6379). |
+| `docker-compose.staging.yml` | Only with `-f` (staging) | The production setup with smaller memory limits, on port 8081 (`STAGING_PORT`), as its own Compose project with its own volumes. |
 | `docker-compose.prod.yml` | Only with `-f` (production) | Images from GHCR tagged with a commit SHA, restart policies, resource limits, the proxy on port 80, and production sizing: 1 API process and 1 worker container. |
 
 ```sh
 docker compose up -d                                                         # development
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build   # production
+docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml up -d --build   # staging
 ```
 
 `.github/ci/docker-compose.e2e.yml` is a small CI-only override used by the end-to-end
@@ -358,6 +360,39 @@ Five GitHub Actions workflows live in `.github/workflows/`:
 Pull requests run checks only. Images are pushed only after a merge to `main`, to
 `ghcr.io/<owner>/rag-{api,worker,frontend,evaluator}:<commit-sha>`, never `latest`. Every merge builds
 all four, because production uses one `TAG` for all of them. Check the workflow files locally with `make lint-workflows`.
+
+## Branches
+
+| Branch | For |
+| --- | --- |
+| `develop` | Daily work: push code here. |
+| `staging` | Testing a deployment: merge `develop` into it, then deploy it with the staging Compose file. |
+| `main` | Released code: merge `staging` into it. CI then publishes the images production uses. |
+
+CI checks run on pull requests and on pushes to `main`, not on direct pushes to `develop` or `staging`.
+
+## Deploying to staging
+
+Staging runs the production images with production settings (Secure cookies, no API docs).
+
+1. **Write `.env.staging`** (git-ignored). Start from `.env.example` and set `PUBLIC_BASE_URL`
+   (`http://localhost:8081` on your own machine), `GH_OWNER`, `TAG`, the LLM key, and a
+   `POSTGRES_PASSWORD` and `JWT_SECRET` that are not the production ones.
+2. **Choose the images.** To test the `staging` branch, check it out and set `TAG` to its commit
+   SHA (`git rev-parse HEAD`); the images are built on that machine. To test images already on
+   GHCR, set `TAG` to their SHA, and use `$S pull` and `--no-build` instead of `$S build`.
+3. **Migrate, then start:**
+   ```sh
+   S="docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml"
+   $S build
+   $S run --rm backend alembic upgrade head
+   $S up -d
+   ```
+4. **Open** http://localhost:8081. On a server, put HTTPS in front as for production: cookies are
+   `Secure`, so sign-in works only over HTTPS or on `localhost`.
+
+`$S down` stops it, and `$S down -v` also deletes the staging data. On a machine with less than
+16 GB, stop the development stack first (`docker compose stop`).
 
 ## Deploying to production
 

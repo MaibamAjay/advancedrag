@@ -1,5 +1,5 @@
 # Shortcuts for daily commands. On Windows without `make`, run the command lines directly.
-.PHONY: up down build logs ps migrate search-init test test-backend test-frontend test-slow eval e2e lint lint-workflows scan-secrets format reset-db config-prod
+.PHONY: up down build logs ps migrate search-init test test-backend test-frontend test-slow eval e2e lint lint-workflows scan-secrets format reset-db config-staging config-prod
 
 up:
 	docker compose up --build
@@ -59,6 +59,9 @@ scan-secrets:
 
 format:
 	cd services/backend && uv run ruff format . && uv run ruff check --fix .
+
+config-staging:
+	docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml config
 
 config-prod:
 	docker compose -f docker-compose.yml -f docker-compose.prod.yml config
