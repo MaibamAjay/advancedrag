@@ -1,0 +1,56 @@
+# Betterleaks rules for the secrets check on questions (app/guardrails/secrets.py).
+# The built-in rules are written for code; the ones below also cover keys and passwords pasted
+# into a sentence. The repository scan has its own configuration: .betterleaks.toml at the root.
+# Check it, with the tests: uv run betterleaks config check app/guardrails/betterleaks.toml
+title = "questions"
+minVersion = "v2.0.3"
+
+[extend]
+useDefault = true
+
+# Known formats, however random the rest looks: the built-in rules also check randomness,
+# checksums or exact lengths, but a mistyped key is still a key.
+[[rules]]
+id = "question-access-key"
+description = "AWS, Google, Hugging Face, OpenAI, Anthropic or GitHub key"
+regex = '''\b((?:AKIA|ASIA)[A-Z0-9]{16}\b|AIza[\w-]{35}|hf_[A-Za-z0-9]{30,}|sk-[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{36})'''
+keywords = ["akia", "asia", "aiza", "hf_", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+filter = '''!matchesAny(finding["secret"], [`\d`])'''
+
+# The built-in rule needs the whole key; its first line is enough here.
+[[rules]]
+id = "question-private-key"
+description = "Start of a private key"
+regex = '''-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----'''
+keywords = ["private key"]
+
+# "what does password: hunter22 open?" The value must contain a digit, which plain words do not:
+# "password: what are the rules?"
+[[rules]]
+id = "question-password"
+description = "Password or key given as name: value"
+regex = '''(?i)(?:password|passwd|passphrase|pwd|secret|(?:api|auth|service|account|db|database|priv|private|client|access|secret)[_-]?key|(?:db|database|key)[_-]?pass)["']?[ \t]{0,3}(?::=|=>|==?|:)[ \t]{0,3}["']?([^\s"']{5,200}[^\s"'?.,;:!)])'''
+keywords = ["passw", "passphrase", "pwd", "secret", "key", "_pass", "-pass", "dbpass", "databasepass"]
+filter = '''!matchesAny(finding["secret"], [`\d`])'''
+
+# Strings that look random, with no name in front. 32 characters or more for hexadecimal, which
+# leaves short commit hashes and the parts of a UUID alone.
+[[rules]]
+id = "question-random-hex"
+description = "Random-looking hexadecimal string"
+regex = '''\b([0-9a-fA-F]{32,})\b'''
+filter = '''entropy(finding["secret"]) <= 3.0 || !matchesAny(finding["secret"], [`\d`])'''
+
+# A slash can be part of a key, but a long path is varied without being random: in a URL
+# (after "://") only the parts between slashes are judged.
+[[rules]]
+id = "question-random-string"
+description = "Random-looking string"
+regex = '''(?:^|[\s"'`=(,])([\w+/=-]{20,})'''
+filter = '''entropy(finding["secret"]) <= 4.5 || !matchesAny(finding["secret"], [`\d`])'''
+
+[[rules]]
+id = "question-random-part"
+description = "Random-looking string inside a longer one"
+regex = '''([\w+=-]{20,})'''
+filter = '''entropy(finding["secret"]) <= 4.5 || !matchesAny(finding["secret"], [`\d`])'''

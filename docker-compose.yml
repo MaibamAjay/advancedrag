@@ -17,6 +17,7 @@ x-app-env: &app-env
   DENSE_DIM: ${DENSE_DIM:-768}
   SPARSE_MODEL: ${SPARSE_MODEL:-opensearch-project/opensearch-neural-sparse-encoding-doc-v3-distill}
   RRF_K: ${RRF_K:-60}
+  PII_MIN_SCORE: ${PII_MIN_SCORE:-0.4}
   # The worker uses Gemini (never OpenAI) to write sample questions for the topical guardrail.
   LLM_PROVIDER: ${LLM_PROVIDER:-openai}
   LLM_MODEL: ${LLM_MODEL:?set in .env}
@@ -62,7 +63,6 @@ services:
       CONTEXT_TOP_K: ${CONTEXT_TOP_K:-6}
       MIN_DENSE_SIMILARITY: ${MIN_DENSE_SIMILARITY:-0.45}
       GIBBERISH_MAX_SCORE: ${GIBBERISH_MAX_SCORE:-3.6}
-      PII_MIN_SCORE: ${PII_MIN_SCORE:-0.4}
       TOPIC_MIN_SIMILARITY: ${TOPIC_MIN_SIMILARITY:-0.5}
       TOPIC_BLOCK_BELOW: ${TOPIC_BLOCK_BELOW:-0.45}
       TOPIC_REWRITE_UP_TO: ${TOPIC_REWRITE_UP_TO:-0.6}

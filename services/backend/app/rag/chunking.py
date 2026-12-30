@@ -4,7 +4,8 @@
    (paragraph, list or table) at a time with its heading path. Consecutive
    paragraphs under the same heading path are joined, so a chunk is the
    paragraphs of one section, a whole list, or a whole table (as Markdown). A
-   chunk never crosses a section boundary.
+   chunk never crosses a section boundary. The text inside a picture (a PDF
+   chart's title and labels) follows its caption, as a paragraph.
 2. `split_to_fit(chunk, max_tokens, tokenizer)`: if the embedded text (headings
    + text, special tokens included) is over `max_tokens`, split the text
    recursively: paragraphs -> lines -> sentences -> words -> tokens, going
@@ -18,10 +19,10 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from itertools import pairwise
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
-    from docling_core.types.doc import DoclingDocument
+    from docling_core.types.doc import DoclingDocument, PictureItem
 
 # Below this many tokens left for the text (or a quarter of max_tokens, if smaller),
 # the outermost headings are dropped.
@@ -151,26 +152,68 @@ class ApproxTokenCounter:
 # --- structural chunks (Docling) ----------------------------------------------------
 
 
-def _markdown_tables_provider() -> object:
-    """Docling's chunking serializer, but with tables as Markdown (default is triplets)."""
+def _picture_text(picture: "PictureItem", doc: "DoclingDocument") -> str:
+    """The text Docling found inside a picture, one item per line, without its captions and
+    footnotes (Docling's serializer adds those)."""
+    from docling_core.types.doc import TextItem
+
+    skip = {ref.cref for ref in (*picture.captions, *picture.footnotes)}
+    return "\n".join(
+        item.text.strip()
+        for item, _ in doc.iterate_items(root=picture, traverse_pictures=True)
+        if isinstance(item, TextItem)
+        and item.text.strip()
+        and item.self_ref not in skip
+        and (item.parent is None or item.parent.cref not in skip)
+    )
+
+
+def _serializer_provider() -> object:
+    """Docling's chunking serializer, but with tables as Markdown (default is triplets) and
+    with the text inside pictures (default is the caption only).
+
+    Not `traverse_pictures=True`: a title inside a chart would become the heading of all the
+    text after the chart.
+    """
     from docling_core.transforms.chunker.hierarchical_chunker import (
         ChunkingDocSerializer,
         ChunkingSerializerProvider,
     )
-    from docling_core.transforms.serializer.markdown import MarkdownTableSerializer
+    from docling_core.transforms.serializer.base import SerializationResult
+    from docling_core.transforms.serializer.common import create_ser_result
+    from docling_core.transforms.serializer.markdown import (
+        MarkdownPictureSerializer,
+        MarkdownTableSerializer,
+    )
 
-    class MarkdownTablesProvider(ChunkingSerializerProvider):
+    class PictureTextSerializer(MarkdownPictureSerializer):
+        def serialize(
+            self, *, item: "PictureItem", doc: "DoclingDocument", **kwargs: Any
+        ) -> SerializationResult:
+            result = super().serialize(item=item, doc=doc, **kwargs)
+            text = _picture_text(item, doc)
+            if not text:
+                return result
+            inside = create_ser_result(text=text, span_source=item)
+            parts = [result, inside] if result.text else [inside]
+            return create_ser_result(text="\n\n".join(p.text for p in parts), span_source=parts)
+
+    class ChunkSerializerProvider(ChunkingSerializerProvider):
         def get_serializer(self, doc: "DoclingDocument") -> ChunkingDocSerializer:
-            return ChunkingDocSerializer(doc=doc, table_serializer=MarkdownTableSerializer())
+            return ChunkingDocSerializer(
+                doc=doc,
+                table_serializer=MarkdownTableSerializer(),
+                picture_serializer=PictureTextSerializer(),
+            )
 
-    return MarkdownTablesProvider()
+    return ChunkSerializerProvider()
 
 
 def structural_chunks(doc: "DoclingDocument") -> list[Chunk]:
     from docling_core.transforms.chunker.hierarchical_chunker import HierarchicalChunker
     from docling_core.types.doc import DocItemLabel
 
-    chunker = HierarchicalChunker(serializer_provider=_markdown_tables_provider())
+    chunker = HierarchicalChunker(serializer_provider=_serializer_provider())
     chunks: list[Chunk] = []
     # Paragraphs of the current section, waiting to be joined: (text, pages).
     pending: list[tuple[str, list[int]]] = []

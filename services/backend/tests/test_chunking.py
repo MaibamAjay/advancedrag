@@ -157,3 +157,29 @@ def test_structural_chunks_follow_sections_and_render_tables_as_markdown() -> No
     assert by_section["Support"].text == "Email us."
     # no chunk mixes two sections
     assert not any("Email us" in c.text and "installer" in c.text for c in chunks)
+
+
+def test_text_inside_a_picture_follows_its_caption_and_is_not_a_heading() -> None:
+    from docling_core.types.doc import BoundingBox, DocItemLabel, DoclingDocument, ProvenanceItem
+
+    from app.rag.chunking import structural_chunks
+
+    doc = DoclingDocument(name="report")
+    doc.add_heading("Sales", level=1)
+    doc.add_text(DocItemLabel.TEXT, "Before the chart.")
+    caption = doc.add_text(DocItemLabel.CAPTION, "Figure 1: Revenue.")
+    prov = ProvenanceItem(page_no=3, bbox=BoundingBox(l=0, t=0, r=1, b=1), charspan=(0, 0))
+    chart = doc.add_picture(caption=caption, prov=prov)
+    doc.add_heading("Revenue by region", level=1, parent=chart)
+    doc.add_text(DocItemLabel.TEXT, "Norway", parent=chart)
+    doc.add_list_item("2100", parent=doc.add_list_group(parent=chart))
+    doc.add_picture()  # a photo without text adds nothing
+    doc.add_text(DocItemLabel.TEXT, "After the chart.")
+
+    [chunk] = structural_chunks(doc)
+    assert chunk.headings == ("Sales",)
+    assert chunk.text == (
+        "Before the chart.\n\nFigure 1: Revenue.\n\n"
+        "Revenue by region\nNorway\n2100\n\nAfter the chart."
+    )
+    assert (chunk.page_from, chunk.page_to) == (3, 3)

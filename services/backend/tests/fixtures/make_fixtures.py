@@ -2,6 +2,7 @@
 
 - sections.pdf: a text PDF with numbered sections; section 2 is long enough to be split.
 - scanned.pdf:  one page rendered as an image, no text layer (needs OCR).
+- chart.pdf:    a page image with a bar chart, whose title and labels need OCR.
 """
 
 import textwrap
@@ -130,7 +131,30 @@ def make_scanned_pdf(path: Path) -> None:
     image.save(path, "PDF", resolution=200.0)
 
 
+def make_chart_pdf(path: Path) -> None:
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (1700, 2200), "white")
+    draw = ImageDraw.Draw(image)
+    body, label = ImageFont.load_default(40), ImageFont.load_default(44)
+    draw.text((150, 200), "Sales grew in every region this year.", fill="black", font=body)
+    draw.text((150, 260), "The chart below shows the revenue.", fill="black", font=body)
+    draw.rectangle((150, 440, 1550, 1310), outline="black", width=4)
+    draw.text((550, 480), "Zebra revenue by region", fill="black", font=label)
+    draw.line((250, 560, 250, 1200, 1450, 1200), fill="black", width=4)
+    bars = [("Norway", 420, "steelblue"), ("Kenya", 250, "orange"), ("Peru", 540, "green")]
+    for i, (name, height, color) in enumerate(bars):
+        x = 340 + i * 370
+        draw.rectangle((x, 1200 - height, x + 200, 1200), fill=color)
+        draw.text((x + 50, 1140 - height), str(height * 7), fill="black", font=label)
+        draw.text((x + 20, 1220), name, fill="black", font=label)
+    draw.text((550, 1340), "Figure 1: Revenue chart.", fill="black", font=body)
+    draw.text((150, 1500), "Prices did not change during the year.", fill="black", font=body)
+    image.save(path, "PDF", resolution=200.0)
+
+
 if __name__ == "__main__":
     make_text_pdf(HERE / "sections.pdf")
     make_scanned_pdf(HERE / "scanned.pdf")
-    print("wrote", HERE / "sections.pdf", "and", HERE / "scanned.pdf")
+    make_chart_pdf(HERE / "chart.pdf")
+    print("wrote sections.pdf, scanned.pdf and chart.pdf in", HERE)

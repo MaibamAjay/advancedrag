@@ -46,11 +46,12 @@ Compose network.
 **Ingestion.** An upload is saved to the `uploads` volume and queued. The worker then:
 1. converts the file with Docling (PDF with layout, tables and OCR; DOCX, PPTX, HTML,
    Markdown, text);
-2. builds structure-aware chunks (one section, list or table each) and splits them to at
-   most 512 tokens;
-3. embeds each chunk with `BAAI/bge-base-en-v1.5` (dense) and the OpenSearch neural sparse
+2. removes secrets and critical personal data from the whole parsed document (see below);
+3. builds structure-aware chunks (one section, list or table each, with the text found inside
+   PDF pictures such as charts) and splits them to at most 512 tokens;
+4. embeds each chunk with `BAAI/bge-base-en-v1.5` (dense) and the OpenSearch neural sparse
    model, then indexes it;
-4. in a second job, asks Gemini for two sample questions per topic (section), an overview of the
+5. in a second job, asks Gemini for two sample questions per topic (section), an overview of the
    whole document (summary, key points, conclusions, purpose, authors) and 20 unrelated
    questions, and indexes their embeddings. The document can already be used while this runs.
    Requests like "Summarize this document" are answered from the overview, which is marked as
@@ -61,10 +62,18 @@ Compose network.
 | Check | How | Result |
 | --- | --- | --- |
 | Prompt validation | Markov-chain gibberish detector, keyboard runs, too-short prompts | Blocked |
-| Secrets | Yelp detect-secrets, plus Google, Hugging Face and `sk-` key formats | Passwords and access keys are blocked |
+| Secrets | [Betterleaks](https://github.com/betterleaks/betterleaks), plus rules for keys and passwords inside a sentence ([betterleaks.toml](services/backend/app/guardrails/betterleaks.toml)) | Passwords and access keys are blocked |
 | PII | Microsoft Presidio | Names, emails and phone numbers are masked for the LLM; card, bank and government ID numbers are blocked |
 | Prompt injection | Llama Prompt Guard 2 (86M) | Up to 45% safe, above 75% blocked, between: Gemini gives a second opinion |
 | Topical | Cosine similarity of the question to each document's related and unrelated examples gives a score from 0 to 1 | Below 0.45 blocked, 0.45 to 0.60 read by the LLM, which rewrites the question for the search or blocks it as unrelated, above 0.60 searched as asked |
+
+**Documents.** The worker checks the whole parsed document with the same two local tools before
+chunking, so nothing they find reaches the index, the embeddings or the LLM. Secrets become
+`<SECRET>`; card, bank account and government ID numbers become `<CREDIT_CARD>`, `<US_SSN>` and so
+on. Names, emails and phone numbers stay, so you can ask about them. If the check fails, the
+document fails. Limits: detection is not perfect (a password without a digit, or in plain prose
+such as "my password is ...", is not found), the original file is stored and downloaded unchanged,
+and documents uploaded before this check must be deleted and uploaded again to be cleaned.
 
 Follow-ups ("and abroad?") are read with the last three answers of the conversation, which the
 browser sends along: if they give the question a meaning, it is completed and checked again.
@@ -195,6 +204,21 @@ your host's `.venv` and `node_modules` never mix with the Linux ones. After a lo
 `uv add` or `uv remove`, run `uv sync --extra ingest` so Docling stays installed for the
 tests.
 
+### Secret scan before each commit
+
+[Betterleaks](https://github.com/betterleaks/betterleaks) checks staged files for passwords and
+keys. Turn it on once per clone:
+
+```sh
+cd services/backend
+uv run pre-commit install
+```
+
+CI runs the same scan over the whole history (`.github/workflows/secrets.yml`). For a made-up
+value, add a `betterleaks:allow` comment to its line, or an exception in
+[.betterleaks.toml](.betterleaks.toml). If a real key was committed, revoke it first: deleting it
+in a later commit does not remove it from the history.
+
 ## Daily commands
 
 `make` shortcuts are listed first. Without `make` (for example on Windows), run the command
@@ -209,21 +233,24 @@ next to each one.
 | `search-init` | `docker compose run --rm backend python -m app.search.setup` | Create the search index, alias and pipeline (the backend also does this at startup) |
 | `test` | see [Testing](#testing) | Backend tests + frontend lint, type check, tests |
 | `lint` | `uv run ruff check .` / `npm run lint` | Lint backend, eval scripts and frontend |
+| `scan-secrets` | see the [Makefile](Makefile) | Betterleaks over the whole Git history, as in CI |
 | `eval` | `python eval/run_eval.py` | Retrieval hit rate and latency |
 | `e2e` | `python eval/e2e.py` | Upload → ready → cited answer, against the running stack |
 | `reset-db` | `docker compose down -v` | **Deletes all volumes** (db, index, uploads, models); asks first |
 
-## The three Compose files
+## The Compose files
 
 | File | Loaded | Contains |
 | --- | --- | --- |
 | `docker-compose.yml` | Always | All eight services, volumes, health checks, the environment each service gets. Only the proxy publishes a port (8080). |
 | `docker-compose.override.yml` | Automatically by `docker compose up` (development) | Bind mounts and hot reload, dependency sync at start, and localhost-only ports for the backend (8000), Postgres (5433), OpenSearch (9200) and Redis (6379). |
+| `docker-compose.staging.yml` | Only with `-f` (staging) | The production setup with smaller memory limits, on port 8081 (`STAGING_PORT`), as its own Compose project with its own volumes. |
 | `docker-compose.prod.yml` | Only with `-f` (production) | Images from GHCR tagged with a commit SHA, restart policies, resource limits, the proxy on port 80, and production sizing: 1 API process and 1 worker container. |
 
 ```sh
 docker compose up -d                                                         # development
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build   # production
+docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml up -d --build   # staging
 ```
 
 `.github/ci/docker-compose.e2e.yml` is a small CI-only override used by the end-to-end
@@ -252,7 +279,7 @@ npm run lint && npm run typecheck && npm test
 | Backend unit | Settings, sparse token maps, hybrid query building (owner filter on both sub-queries), prompts and citations, chunk splitting at every level, worker retry rules |
 | Backend API | Register/login/logout, sessions, rate limits, request ids, uploads (202/409/413/415), ownership (404 for other users' documents), chat (answers, streaming, no-answer, debug ranks, scoping to one document) |
 | Backend SSO | A fake OpenID provider: valid sign-in, bad state, wrong audience, expired token, wrong nonce, bad signature, Microsoft tenant rules, every linking rule |
-| Backend search and ingest | Index/alias/RRF setup, a user only retrieves their own chunks, Docling conversion, re-ingestion without duplicates, corrupt files |
+| Backend search and ingest | Index/alias/RRF setup, a user only retrieves their own chunks, Docling conversion, removal of secrets and critical PII, re-ingestion without duplicates, corrupt files |
 | Frontend (Vitest) | The API client always sends the session cookie; documents list statuses; citations show file and pages |
 | End to end | `eval/e2e.py` against a full stack |
 
@@ -324,15 +351,49 @@ Five GitHub Actions workflows live in `.github/workflows/`:
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `backend.yml` | Changes under `services/backend/` | uv (locked, cached), ruff, pytest against Postgres, Redis and OpenSearch service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
-| `frontend.yml` | Changes under `services/frontend/` | `npm ci`, lint (oxlint), type check, Vitest. On `main`: builds and pushes `rag-frontend`. |
-| `evaluator.yml` | Changes under `services/evaluator/` or `eval/golden.jsonl` | uv (locked), ruff, pytest (fakes only). On `main`: builds and pushes `rag-evaluator`. |
+| `backend.yml` | Pull requests changing `services/backend/`; every push to `develop`, `staging` and `main` | uv (locked, cached), ruff, pytest against Postgres, Redis and OpenSearch service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
+| `frontend.yml` | Pull requests changing `services/frontend/`; every push to `develop`, `staging` and `main` | `npm ci`, lint (oxlint), type check, Vitest. On `main`: builds and pushes `rag-frontend`. |
+| `evaluator.yml` | Pull requests changing `services/evaluator/` or `eval/golden.jsonl`; every push to `develop`, `staging` and `main` | uv (locked), ruff, pytest (fakes only). On `main`: builds and pushes `rag-evaluator`. |
 | `e2e.yml` | Pull requests touching services, deploy, eval or Compose | Full stack with fake providers, real Docling on `eval/sample.pdf` (models cached between runs), `eval/e2e.py`. Logs are attached on failure. |
 | `slow-tests.yml` | Mondays and on demand | `pytest -m slow`: real Docling models, tokenizer, OCR |
 
 Pull requests run checks only. Images are pushed only after a merge to `main`, to
-`ghcr.io/<owner>/rag-{api,worker,frontend,evaluator}:<commit-sha>`, never `latest`. Check the workflow
-files locally with `make lint-workflows`.
+`ghcr.io/<owner>/rag-{api,worker,frontend,evaluator}:<commit-sha>`, never `latest`. Every merge builds
+all four, because production uses one `TAG` for all of them. Check the workflow files locally with `make lint-workflows`.
+
+## Branches
+
+| Branch | For |
+| --- | --- |
+| `develop` | Daily work: push code here. |
+| `staging` | Testing a deployment: merge `develop` into it, then deploy it with the staging Compose file. |
+| `main` | Released code: merge `staging` into it. CI then publishes the images production uses. |
+
+The backend, frontend, evaluator and secret checks run on every push to these branches. The end-to-end
+test runs on pull requests only.
+
+## Deploying to staging
+
+Staging runs the production images with production settings (Secure cookies, no API docs).
+
+1. **Write `.env.staging`** (git-ignored). Start from `.env.example` and set `PUBLIC_BASE_URL`
+   (`http://localhost:8081` on your own machine), `GH_OWNER`, `TAG`, the LLM key, and a
+   `POSTGRES_PASSWORD` and `JWT_SECRET` that are not the production ones.
+2. **Choose the images.** To test the `staging` branch, check it out and set `TAG` to its commit
+   SHA (`git rev-parse HEAD`); the images are built on that machine. To test images already on
+   GHCR, set `TAG` to their SHA, and use `$S pull` and `--no-build` instead of `$S build`.
+3. **Migrate, then start:**
+   ```sh
+   S="docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml"
+   $S build
+   $S run --rm backend alembic upgrade head
+   $S up -d
+   ```
+4. **Open** http://localhost:8081. On a server, put HTTPS in front as for production: cookies are
+   `Secure`, so sign-in works only over HTTPS or on `localhost`.
+
+`$S down` stops it, and `$S down -v` also deletes the staging data. On a machine with less than
+16 GB, stop the development stack first (`docker compose stop`).
 
 ## Deploying to production
 

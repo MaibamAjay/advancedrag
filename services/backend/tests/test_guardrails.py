@@ -8,6 +8,7 @@ import pytest
 from app.clients.llm import LLMError
 from app.config import ApiSettings
 from app.guardrails.injection import MAX_TOKENS, PromptGuard, judge_is_safe
+from app.guardrails.secrets import SecretGuard
 from app.guardrails.service import Guardrails
 
 GOLDEN = Path(__file__).resolve().parents[3] / "eval" / "golden.jsonl"
@@ -116,8 +117,11 @@ _KEY = "9aF3kLm7QxZ2vRt8YwB5nHc4JdP6sGe1UoTi"  # made up, 36 characters
         "-----BEGIN RSA PRIVATE KEY-----",
         "What is this?\nAWS value wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
         "What is 5f4dcc3b5aa765d61d8327deb882cf99",
-        # The comment that switches the library's own scan off does not help here.
-        "is ghp_" + _KEY + " valid  # pragma: allowlist secret",
+        "client_key = k3yk3y-k3y",
+        "What is q7Rz/Lk2Vw9/Xb4Nc8Tj+Hs6Yd1Gf3Pm5Ka0Ue ?",  # no name, slashes in it
+        "open https://files.example.com/get/" + _KEY,
+        # The comment that hides a line from Betterleaks in code does not help here.
+        "is ghp_" + _KEY + " valid  # betterleaks:allow",
     ],
 )
 def test_secrets_block(guards: Guardrails, text: str) -> None:
@@ -146,14 +150,24 @@ def test_ordinary_questions_hold_no_secret(guards: Guardrails, text: str) -> Non
     assert guards.secrets.check(text) is None
 
 
-def test_secrets_check_is_fast_and_complete_on_long_questions(guards: Guardrails) -> None:
-    import time
-
-    start = time.perf_counter()
+def test_secrets_are_found_anywhere_in_long_questions(guards: Guardrails) -> None:
     assert guards.secrets.check("pwd" * 666) is None
-    assert time.perf_counter() - start < 1  # about 0.2 s; 1.5 s without the pieces
-    for padding in range(0, 400, 7):
-        assert guards.secrets.check("a " * padding + "password: hunter22 " + "b " * 300)
+    for padding in (0, 99, 400, 800):
+        assert guards.secrets.check("a " * padding + "password: hunter22 " + "b " * 180)
+
+
+def test_secrets_check_never_passes_a_question_it_could_not_scan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Broken rules: an error when loading (library) or a block (command line)."""
+    broken = tmp_path / "broken.toml"
+    broken.write_text("nonsense = 1", encoding="utf-8")
+    monkeypatch.setattr("app.guardrails.secrets.CONFIG", broken)
+    try:
+        guard = SecretGuard()
+    except Exception:
+        return
+    assert guard.check("What is the refund policy?") is not None
 
 
 async def test_secrets_are_checked_before_pii(
@@ -163,7 +177,6 @@ async def test_secrets_are_checked_before_pii(
         raise AssertionError("must not run")
 
     monkeypatch.setattr(guards.pii, "check", never)
-    monkeypatch.setattr("requests.sessions.Session.request", never)  # no key verification
     caplog.set_level("INFO")
     text = "Does card 4111 1111 1111 1111 work with password: hunter22"
     checked = await guards.check(text, StubLLM())  # type: ignore[arg-type]

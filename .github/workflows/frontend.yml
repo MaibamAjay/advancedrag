@@ -1,10 +1,10 @@
-# Frontend: lint, type check and tests on every change; image to GHCR after a merge to main.
+# Frontend: lint, type check and tests; image to GHCR after every merge to main.
 name: frontend
 
 on:
+  # No path filter on pushes: production uses one tag for all images, so each commit needs them all.
   push:
-    branches: [main]
-    paths: ["services/frontend/**", ".github/workflows/frontend.yml"]
+    branches: [main, staging, develop]
   pull_request:
     paths: ["services/frontend/**", ".github/workflows/frontend.yml"]
 

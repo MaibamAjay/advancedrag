@@ -198,6 +198,16 @@ def guardrails() -> "Guardrails":
     return load_guardrails(ApiSettings())  # type: ignore[call-arg]
 
 
+@pytest.fixture(scope="session")
+def redactor() -> "DocumentRedactor":
+    """Real Betterleaks and Presidio, as in the worker."""
+    from app.guardrails.pii import PiiGuard
+    from app.guardrails.secrets import SecretGuard
+    from app.rag.redaction import DocumentRedactor
+
+    return DocumentRedactor(SecretGuard(), PiiGuard(0.4, names=False))
+
+
 @pytest.fixture
 def client(
     clean_db: None,
@@ -238,4 +248,5 @@ if TYPE_CHECKING:
 
     from app.clients.llm import FakeLLM
     from app.guardrails.service import Guardrails
+    from app.rag.redaction import DocumentRedactor
     from tests.fake_oidc import FakeOidcProvider

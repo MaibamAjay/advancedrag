@@ -1,4 +1,5 @@
-"""Per-process resources: Docling, both encoders, tokenizer, DB and OpenSearch clients.
+"""Per-process resources: Docling, both encoders, tokenizer, secret and PII detection, DB and
+OpenSearch clients.
 
 Loaded once per worker process (Celery `worker_process_init`), never per task.
 """
@@ -11,9 +12,12 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_worker_settings
 from app.db.engine import make_sync_engine
+from app.guardrails.pii import PiiGuard
+from app.guardrails.secrets import SecretGuard
 from app.rag.chunking import ApproxTokenCounter, HfTokenCounter, TokenCounter
 from app.rag.embeddings import load_encoders
 from app.rag.parsing import make_converter, warm_up
+from app.rag.redaction import DocumentRedactor
 from app.search.client import make_async_client, make_sync_client
 from app.search.setup import ensure_search
 from app.storage.base import LocalStorage
@@ -61,6 +65,7 @@ def load_resources() -> Resources:
         converter=converter,
         tokenizer=tokenizer,
         encoders=encoders,
+        redactor=DocumentRedactor(SecretGuard(), PiiGuard(settings.pii_min_score, names=False)),
     )
     logger.info("worker resources loaded in %.1fs", time.perf_counter() - started)
     return resources

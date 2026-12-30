@@ -1,10 +1,12 @@
-"""PII in the question, found with Microsoft Presidio (runs locally).
+"""PII in questions and documents, found with Microsoft Presidio (runs locally).
 
-Names, email addresses and phone numbers are masked before any external model sees the
-question. Card numbers, bank accounts and government IDs block it.
+In a question, names, email addresses and phone numbers are masked before any external model
+sees it, and card numbers, bank accounts and government IDs block it. In a document, only the
+latter are removed (app/rag/redaction.py).
 """
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import tldextract.tldextract
@@ -40,6 +42,11 @@ BLOCKED = {
     "IN_VOTER": "a government ID number",
 }
 MAX_NAME_WORDS = 4
+# Documents are read in overlapping windows: spaCy refuses very long texts, and Presidio slows
+# down with the number of findings per call.
+WINDOW_CHARS = 5000
+WINDOW_OVERLAP = 200
+NHS_CONTEXT_CHARS = 100
 
 # Presidio checks email domains with tldextract, which otherwise downloads the public suffix
 # list on first use. Its bundled copy is enough, and questions never trigger a request.
@@ -56,11 +63,31 @@ class PiiResult:
     values: tuple[tuple[str, str], ...] = ()  # (entity type, what it hides); never logged
 
 
+def _windows(text: str) -> Iterator[tuple[int, str]]:
+    """(offset, window). Edges move to whitespace, so no number is cut in two."""
+    start = 0
+    while start < len(text):
+        end = start + WINDOW_CHARS
+        if end >= len(text):
+            yield start, text[start:]
+            return
+        while end > start + WINDOW_CHARS // 2 and not text[end].isspace():
+            end -= 1
+        yield start, text[start:end]
+        next_start = end - WINDOW_OVERLAP
+        while next_start < end and not text[next_start].isspace():
+            next_start += 1
+        start = next_start
+
+
 class PiiGuard:
-    def __init__(self, min_score: float) -> None:
+    def __init__(self, min_score: float, names: bool = True) -> None:
+        """`names=False` skips the model parts that only `check` needs."""
         engine = SpacyNlpEngine(models=[{"lang_code": "en", "model_name": SPACY_MODEL}])
         engine.load()
         self.nlp: Language = engine.nlp["en"]
+        if not names:
+            self.nlp.select_pipes(disable=["ner", "parser"])
         self.analyzer = AnalyzerEngine(nlp_engine=engine, supported_languages=["en"])
         for recognizer in (  # not enabled by default
             InAadhaarRecognizer,
@@ -83,6 +110,20 @@ class PiiGuard:
         if len(words) == 1:
             return words[0].istitle()
         return len(words) <= MAX_NAME_WORDS
+
+    def find_critical(self, text: str) -> list[tuple[int, int, str]]:
+        """Card, bank account and government ID numbers in a text of any length, as
+        (start, end, entity type). May overlap."""
+        found: set[tuple[int, int, str]] = set()
+        for offset, window in _windows(text):
+            for hit in self.analyzer.analyze(
+                window, language="en", entities=[*BLOCKED], score_threshold=self.min_score
+            ):
+                near = window[max(0, hit.start - NHS_CONTEXT_CHARS) : hit.end + NHS_CONTEXT_CHARS]
+                if hit.entity_type == "UK_NHS" and "nhs" not in near.lower():
+                    continue
+                found.add((offset + hit.start, offset + hit.end, hit.entity_type))
+        return sorted(found)
 
     def check(self, text: str) -> PiiResult:
         hits = [

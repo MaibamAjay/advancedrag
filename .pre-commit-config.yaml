@@ -1,0 +1,10 @@
+# Turn on once per clone: cd services/backend && uv run pre-commit install
+repos:
+  - repo: local
+    hooks:
+      # Staged files (pre-commit hides unstaged changes meanwhile). The version is in uv.lock.
+      - id: betterleaks
+        name: Secrets (Betterleaks)
+        entry: uv run --project services/backend --frozen --only-group secrets betterleaks fs --config=.betterleaks.toml --redact --no-banner --log-level=warn
+        language: system
+        require_serial: true

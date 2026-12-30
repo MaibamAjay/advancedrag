@@ -1,0 +1,46 @@
+# Staging: the production setup, smaller, to test a deployment before main.
+#
+#   S="docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml"
+#   Published images (TAG = a commit SHA on GHCR):  $S pull && $S up -d --no-build
+#   This checkout (TAG = its commit SHA):           $S up -d --build
+#
+# Its own project name gives it its own containers, network and volumes, so it can share a
+# machine with development or production without touching their data.
+name: advancedrag-staging
+
+# As in production: Secure cookies (sign-in needs HTTPS, or localhost) and no API docs.
+x-staging-env: &staging-env
+  APP_ENV: production
+
+services:
+  proxy:    {ports: !override ["${STAGING_PORT:-8081}:80"], restart: unless-stopped}
+  frontend: {image: "ghcr.io/${GH_OWNER:?set in .env.staging}/rag-frontend:${TAG:?set in .env.staging}", restart: unless-stopped}
+  backend:
+    image: "ghcr.io/${GH_OWNER}/rag-api:${TAG}"
+    # Same command as production.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers
+    environment:
+      <<: *staging-env
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set in .env.staging}
+    restart: unless-stopped
+    deploy:
+      resources: {limits: {memory: 3G}}
+  worker:
+    image: "ghcr.io/${GH_OWNER}/rag-worker:${TAG}"
+    environment: *staging-env
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+      resources: {limits: {cpus: "2", memory: 6G}}
+  evaluator:
+    image: "ghcr.io/${GH_OWNER}/rag-evaluator:${TAG}"
+    restart: unless-stopped
+    deploy:
+      resources: {limits: {memory: 1G}}
+  opensearch:
+    # Heap: OPENSEARCH_JAVA_OPTS (1 GB by default; production uses 4 GB).
+    restart: unless-stopped
+    deploy:
+      resources: {limits: {memory: 3G}}
+  db:       {restart: unless-stopped}
+  redis:    {restart: unless-stopped}

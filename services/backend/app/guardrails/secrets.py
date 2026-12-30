@@ -1,25 +1,22 @@
-"""Passwords and access keys in the question, found with Yelp's detect-secrets (runs locally).
+"""Passwords and access keys in questions and documents, found with Betterleaks (runs locally).
 
-The detectors are called directly rather than through the library's `scan_line`, which is made
-for code in a repository: a "pragma: allowlist secret" comment switches it off, it can call the
-provider (AWS, Slack...) to verify a key, and it changes global state that threads would share.
+Betterleaks can ask a provider whether a key works, and skips lines with a "betterleaks:allow"
+comment. Both are made for scanning code and stay off here. The rules are in betterleaks.toml.
 """
 
-import re
+import json
+import subprocess
 from collections.abc import Iterator
-
-from detect_secrets.core.plugins.util import get_mapping_from_secret_type_to_class
-from detect_secrets.plugins.base import RegexBasedDetector
-from detect_secrets.plugins.basic_auth import BasicAuthDetector
-from detect_secrets.plugins.high_entropy_strings import (
-    Base64HighEntropyString,
-    HexHighEntropyString,
-)
-from detect_secrets.plugins.ip_public import IPPublicDetector
-from detect_secrets.plugins.keyword import CONFIG_DENYLIST_REGEX_TO_GROUP, KeywordDetector
-from detect_secrets.plugins.private_key import PrivateKeyDetector
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
 
 from app.guardrails.base import Block
+
+try:
+    from betterleaks_sdk import create_scanner
+except ImportError:  # Windows, where only the tests run: there is no in-process library
+    create_scanner = None
 
 BLOCKED = Block(
     "secrets",
@@ -27,79 +24,105 @@ BLOCKED = Block(
     "Please remove it and ask again.",
 )
 
-MIN_RANDOM = 20  # characters; shorter strings are not judged by how random they look
-MIN_HEX = 32  # leaves short commit hashes and the parts of a UUID alone
-MIN_PASSWORD = 6
-PIECE = 200
-_RUN = re.compile(r"[\w+/=-]+", re.ASCII)
-_DIGIT = re.compile(r"\d")
+CONFIG = Path(__file__).with_name("betterleaks.toml")
+CLI_TIMEOUT_SECONDS = 30
+MAX_INPUT_BYTES = 64 * 1024 * 1024  # the library's upper limit; it raises above it
+# A secret this long, with a digit, is also removed where it stands alone ("use hunter22").
+MIN_REPEATED_CHARS = 8
 
 
-class _NewerKeys(RegexBasedDetector):
-    """Formats detect-secrets 1.5 does not know."""
+@dataclass(frozen=True)
+class SecretMatch:
+    """Never log it: `repr` hides both values."""
 
-    secret_type = "API key"  # noqa: S105
-    denylist = (
-        re.compile(r"\bAIza[\w-]{35}"),  # Google (Gemini)
-        re.compile(r"\bhf_[A-Za-z0-9]{30,}"),  # Hugging Face
-        re.compile(r"\bsk-[\w-]{20,}"),  # OpenAI, Anthropic
-    )
+    full: str = field(repr=False)  # with its surroundings: "password: hunter22"
+    value: str = field(repr=False)  # "hunter22"
+
+
+class _Scanner(Protocol):
+    def finds_secret(self, text: str) -> bool: ...
+
+    def matches(self, text: str) -> list[SecretMatch]: ...
+
+
+class _Library:
+    """In process: about a millisecond per question. Safe to share between threads."""
+
+    def __init__(self) -> None:
+        self._scanner = create_scanner(
+            config_path=str(CONFIG), allow_signatures=[], max_input_bytes=MAX_INPUT_BYTES
+        )
+
+    def finds_secret(self, text: str) -> bool:
+        return bool(self._scanner.scan_string(text))
+
+    def matches(self, text: str) -> list[SecretMatch]:
+        found = self._scanner.scan_string(text)
+        return [SecretMatch(f.match.full, f.match.value) for f in found]
+
+
+class _CommandLine:
+    """The same engine and rules as a program (dev dependency), about 0.4 s per question."""
+
+    def _run(self, text: str, *options: str) -> subprocess.CompletedProcess[bytes]:
+        result = subprocess.run(  # noqa: S603
+            [  # noqa: S607
+                "betterleaks",
+                "stdin",
+                f"--config={CONFIG}",
+                "--no-allow-signatures",
+                "--max-decode-depth=0",  # the library's default
+                "--validate=false",
+                "--analyze=false",
+                "--silent",
+                *options,
+            ],
+            input=text.encode(),
+            capture_output=True,
+            timeout=CLI_TIMEOUT_SECONDS,
+        )
+        if result.returncode not in (0, 1):  # 1: found something. Never pass unchecked.
+            raise RuntimeError(f"betterleaks failed with exit code {result.returncode}")
+        return result
+
+    def finds_secret(self, text: str) -> bool:
+        return self._run(text).returncode == 1
+
+    def matches(self, text: str) -> list[SecretMatch]:
+        lines = self._run(text, "--output=-", "--jsonl").stdout.decode().splitlines()
+        records = [json.loads(line) for line in lines]
+        if not any(r.get("scan", {}).get("state") == "complete" for r in records):
+            raise RuntimeError("betterleaks did not finish its scan")
+        found = [r["finding"]["match"] for r in records if "finding" in r]
+        return [SecretMatch(m["full"], m["value"]) for m in found]
+
+
+def _occurrences(text: str, part: str) -> Iterator[int]:
+    start = text.find(part)
+    while start >= 0:
+        yield start
+        start = text.find(part, start + len(part))
 
 
 class SecretGuard:
     def __init__(self) -> None:
-        special = (
-            Base64HighEntropyString,
-            HexHighEntropyString,
-            KeywordDetector,
-            BasicAuthDetector,
-            PrivateKeyDetector,
-            IPPublicDetector,  # an address is not a secret
-        )
-        self.formats = [
-            _NewerKeys(),
-            *(c() for c in get_mapping_from_secret_type_to_class().values() if c not in special),
-        ]
-        self.certain = [BasicAuthDetector(), PrivateKeyDetector()]
-        self.keyword = KeywordDetector()
-        self.base64 = Base64HighEntropyString()
-        self.hex = HexHighEntropyString()
-
-    def _candidates(self, line: str) -> Iterator[str]:
-        """Matches that count only if they contain a digit, which plain words do not."""
-        for detector in self.formats:
-            yield from detector.analyze_string(line)
-        # The value runs to the end of the line: "password: what are the rules?"
-        # In overlapping pieces: on one long repetitive line these patterns take over a second.
-        for start in range(0, max(len(line) - PIECE // 2, 1), PIECE // 2):
-            piece = line[start : start + PIECE]
-            for value in self.keyword.analyze_string(piece, CONFIG_DENYLIST_REGEX_TO_GROUP):
-                first = value.split()[0].strip("?.,;:!)")
-                if len(first) >= MIN_PASSWORD:
-                    yield first
-        for word in line.split():
-            # A long path is varied without being random; a key can contain slashes.
-            for part in word.split("/") if "://" in word else [word]:
-                for run in _RUN.findall(part):
-                    if self._random(run):
-                        yield run
-
-    def _random(self, run: str) -> bool:
-        if (
-            len(run) >= MIN_HEX
-            and all(c in self.hex.charset for c in run)
-            and self.hex.calculate_shannon_entropy(run) > self.hex.entropy_limit
-        ):
-            return True
-        return (
-            len(run) >= MIN_RANDOM
-            and self.base64.calculate_shannon_entropy(run) > self.base64.entropy_limit
-        )
+        self._scanner: _Scanner = _CommandLine() if create_scanner is None else _Library()
 
     def check(self, text: str) -> Block | None:
-        for line in text.splitlines():
-            if any(True for d in self.certain for _ in d.analyze_string(line)):
-                return BLOCKED
-            if any(_DIGIT.search(found) for found in self._candidates(line)):
-                return BLOCKED
-        return None
+        return BLOCKED if self._scanner.finds_secret(text) else None
+
+    def find(self, text: str) -> list[tuple[int, int]]:
+        """Where the secrets are (start, end), without the name in front of them. May overlap."""
+        spans: list[tuple[int, int]] = []
+        for match in set(self._scanner.matches(text)):
+            offset = match.full.rfind(match.value) if match.value else -1
+            if offset < 0 or match.full not in text:
+                raise RuntimeError("betterleaks reported a secret that is not in the text")
+            for start in _occurrences(text, match.full):
+                spans.append((start + offset, start + offset + len(match.value)))
+            if len(match.value) >= MIN_REPEATED_CHARS and any(c.isdigit() for c in match.value):
+                for start in _occurrences(text, match.value):
+                    end = start + len(match.value)
+                    if not (text[start - 1 : start].isalnum() or text[end : end + 1].isalnum()):
+                        spans.append((start, end))
+        return spans

@@ -1,10 +1,10 @@
-# Backend: lint and tests on every change; images to GHCR after a merge to main.
+# Backend: lint and tests; images to GHCR after every merge to main.
 name: backend
 
 on:
+  # No path filter on pushes: production uses one tag for all images, so each commit needs them all.
   push:
-    branches: [main]
-    paths: ["services/backend/**", ".github/workflows/backend.yml"]
+    branches: [main, staging, develop]
   pull_request:
     paths: ["services/backend/**", ".github/workflows/backend.yml"]
 
@@ -55,7 +55,7 @@ jobs:
       TEST_OPENSEARCH_URL: http://127.0.0.1:9200
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.14.0"
           enable-cache: true
