@@ -7,6 +7,7 @@ rewrite the question, or go on; a follow-up is first completed from the conversa
 source.
 
 A blocked question gets a normal response with `guardrail` set and no generated answer.
+Every LLM call counts toward the user's limits (app/clients/usage.py); over a limit: 429.
 """
 
 import asyncio
@@ -25,7 +26,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import CurrentUser, SettingsDep
-from app.clients.llm import LLMClient, LLMError
+from app.clients.llm import LLMError
+from app.clients.usage import MeteredLLM
 from app.config import ApiSettings
 from app.db.models import Document
 from app.db.session import SessionDep
@@ -46,7 +48,7 @@ from app.rag.retrieval import (
     sparse_subquery,
     subquery_ranks,
 )
-from app.rag.rewrite import UNRELATED, QueryRewriter, search_text, unmask
+from app.rag.rewrite import UNRELATED, LLMRewriter, search_text, unmask
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +168,7 @@ async def _retrieve(
     session: AsyncSession,
     owner_id: uuid.UUID,
     body: ChatRequest,
+    llm: MeteredLLM,
 ) -> Retrieval:
     state = request.app.state
     encoders: Encoders | None = state.encoders
@@ -176,12 +179,12 @@ async def _retrieve(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Safety checks are not available yet"
         )
-    rewriter: QueryRewriter = state.query_rewriter
+    rewriter = LLMRewriter(llm)
     reranker: Reranker = state.reranker
     search: AsyncOpenSearch = state.opensearch
     index = settings.opensearch_index
 
-    checked = await guardrails.check(body.question.strip(), state.llm, bool(body.history))
+    checked = await guardrails.check(body.question.strip(), llm, bool(body.history))
     if checked.block:
         return _blocked(checked)
 
@@ -373,17 +376,19 @@ def _sse(event: str, data: object) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-async def _stream(r: Retrieval, llm: LLMClient) -> AsyncIterator[str]:
-    """Events: `token` {text} ... then `done` (the full ChatResponse) or `error` {detail}."""
+async def _stream(r: Retrieval, deltas: AsyncIterator[str] | None) -> AsyncIterator[str]:
+    """Events: `token` {text} ... then `done` (the full ChatResponse) or `error` {detail}.
+
+    `deltas` is the generated answer; None when there is nothing to generate.
+    """
     start = time.perf_counter()
-    if r.no_answer:
+    if deltas is None:
         yield _sse("token", {"text": r.refusal})
         yield _sse("done", _response(r, r.refusal, 0.0).model_dump(mode="json"))
         return
-    instructions, prompt = build_prompt(r.question, r.chunks)
     parts: list[str] = []
     try:
-        async for delta in llm.stream(instructions, prompt):
+        async for delta in deltas:
             parts.append(delta)
             yield _sse("token", {"text": delta})
     except LLMError as exc:
@@ -411,9 +416,9 @@ async def chat(
         )
         if owned is None:  # another user's document is "not found", never "forbidden"
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
-    llm: LLMClient = request.app.state.llm
+    llm = MeteredLLM(request.app.state.llm, request.app.state.usage_limiter, user.id)
     try:
-        retrieval = await _retrieve(request, settings, session, user.id, body)
+        retrieval = await _retrieve(request, settings, session, user.id, body, llm)
     except LLMError as exc:  # the injection check needed a second opinion
         logger.error("guardrail llm call failed: %s", exc)
         raise HTTPException(
@@ -421,8 +426,11 @@ async def chat(
         ) from None
 
     if body.stream:
+        deltas = None
+        if not retrieval.no_answer:
+            deltas = await llm.start_stream(*build_prompt(retrieval.question, retrieval.chunks))
         return StreamingResponse(
-            _stream(retrieval, llm),
+            _stream(retrieval, deltas),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

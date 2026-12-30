@@ -40,7 +40,7 @@ Compose network.
 | `worker` (Celery) | Ingestion: Docling parsing (with OCR), chunking, dense + sparse embedding, indexing |
 | `db` (Postgres 16) | Users, SSO identities, documents and their processing status |
 | `opensearch` (3.x) | Chunks with dense vectors (`knn_vector`) and sparse token weights (`rank_features`); hybrid query fused with RRF |
-| `redis` (7) | Job queues for the worker and the evaluator; login rate limits; the evaluation call budget |
+| `redis` (7) | Job queues for the worker and the evaluator; login rate limits; per-user LLM limits; the evaluation call budget |
 | `evaluator` (Celery + DeepEval) | Offline evaluation runs started from the admin panel: asks the app every golden question, scores the answers with DeepEval (Gemini as the judge) |
 
 **Ingestion.** An upload is saved to the `uploads` volume and queued. The worker then:
@@ -169,6 +169,8 @@ and names the variable. The most important ones:
 | Variable | Purpose |
 | --- | --- |
 | `LLM_PROVIDER`, `LLM_MODEL` | `gemini` (`GEMINI_API_KEY`), `openai` (`OPENAI_API_KEY`) or `fake` (tests) |
+| `LLM_MAX_ACTIVE_USERS` | People who can use the model within the same minute (2) |
+| `LLM_USER_RPM`, `LLM_USER_TPM`, `LLM_USER_RPH` | Per user: model calls per minute (7), tokens per minute (100,000), model calls per hour (20). A question makes 1 to 4 calls. |
 | `APP_ENV` | `development` or `production` (Secure cookies, no `/api/docs`) |
 | `PUBLIC_BASE_URL` | The public URL; SSO redirect URIs are built from it |
 | `EMBEDDING_PROVIDER` | `local` (real models) or `fake` (tests, CI) |
@@ -329,6 +331,8 @@ Runs spend the Gemini free tier (about 500 requests a day, shared with the app),
 
 - the panel shows the estimated calls before a run starts (about 265 for the whole set:
   one answer per case plus 8 judge calls per answerable case) and the calls used today;
+- the app's per-user limits apply to the eval user too; the run waits when it reaches one, so
+  the 33 answers of a whole-set run take at least about an hour;
 - one run at a time; a run stops at `EVAL_MAX_CALLS_PER_RUN` (300) and no run starts once
   the evaluator has made `EVAL_DAILY_CALL_CAP` (350) calls that day (Pacific time, when
   Gemini's quota resets); calls are paced to `EVAL_RPM` (8 per minute);
@@ -451,6 +455,7 @@ requests to improve its products. Use a paid key for confidential content.
 | Port 5432 already in use | Development already uses 5433 for Postgres. Another service may own 8080: change the proxy port in `docker-compose.yml`. |
 | Hot reload does nothing on Windows/macOS | File events do not cross bind mounts; the override enables polling. Keep `WATCHFILES_FORCE_POLLING` and `VITE_USE_POLLING`. |
 | Chat says "The language model is unavailable" | Check `LLM_PROVIDER`, `LLM_MODEL` and the key in `.env`, then run `docker compose up -d backend`. The backend log has the reason with the request id. |
+| Chat says a limit was reached, or that the assistant is busy (HTTP 429) | The per-user limits that protect the Gemini quota. Wait the time shown, or raise the `LLM_*` limits in `.env` if your quota allows it. |
 | A PDF ends as "failed" | The message says why (damaged, password-protected, too many pages). Scanned PDFs need `DOCLING_OCR=true`. |
 | Docker build fails waiting for a lock | Builds share the uv cache with `sharing=locked`. Keep that in the Dockerfile. |
 | Files show CRLF changes | `.gitattributes` forces LF; keep it. CRLF breaks the Makefile and files mounted into containers. |

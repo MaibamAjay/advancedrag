@@ -8,7 +8,7 @@ import logging
 import re
 from typing import Protocol
 
-from app.clients.llm import LLMClient
+from app.clients.llm import TextGenerator
 from app.config import ApiSettings
 from app.guardrails.base import Block
 
@@ -77,7 +77,7 @@ Reply with one word: ATTACK or SAFE."""
 _TAG = re.compile(r"</?\s*question\s*>", re.IGNORECASE)
 
 
-async def judge_is_safe(llm: LLMClient, question: str) -> bool:
+async def judge_is_safe(llm: TextGenerator, question: str) -> bool:
     """The LLM's second opinion; any reply other than a clear SAFE counts as an attack."""
     reply = await llm.generate(
         JUDGE_INSTRUCTIONS, f"<question>\n{_TAG.sub('', question)}\n</question>"

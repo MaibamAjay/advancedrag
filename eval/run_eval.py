@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
-from client import Client  # noqa: E402
+from client import ApiError, Client  # noqa: E402
 
 HERE = Path(__file__).parent
 
@@ -33,6 +33,21 @@ def is_hit(chunk: dict[str, Any], expected_document: str, expected_page: int | N
         return True
     start, end = chunk["page_from"], chunk["page_to"]
     return start is not None and start <= expected_page <= (end or start)
+
+
+def ask_timed(client: Client, question: str) -> tuple[dict[str, Any], float]:
+    """The response and its latency in ms, without the time spent waiting for a usage limit."""
+    while True:
+        start = time.perf_counter()
+        try:
+            response = client.ask(question, debug=True)
+        except ApiError as exc:
+            if exc.status != 429 or not exc.retry_after:
+                raise
+            print(f"usage limit reached; waiting {exc.retry_after} s", file=sys.stderr)
+            time.sleep(int(exc.retry_after))
+        else:
+            return response, (time.perf_counter() - start) * 1000
 
 
 def main() -> int:
@@ -54,9 +69,7 @@ def main() -> int:
     hits, latencies, retrieval_ms = 0, [], []
     print(f"{'#':>2}  {'hit':4} {'rank':>4} {'latency':>9}  question / answer")
     for i, q in enumerate(questions, start=1):
-        start = time.perf_counter()
-        response = client.ask(q["question"], debug=True)
-        latency_ms = (time.perf_counter() - start) * 1000
+        response, latency_ms = ask_timed(client, q["question"])
         latencies.append(latency_ms)
         retrieval_ms.append(response["timings"]["encode"] + response["timings"]["search"])
 

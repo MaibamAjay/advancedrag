@@ -5,7 +5,7 @@ import json
 import httpx2
 import pytest
 
-from app.clients.llm import GEMINI_BASE_URL, ChatCompletionsLLM, LLMError, make_llm
+from app.clients.llm import GEMINI_BASE_URL, ChatCompletionsLLM, LLMError, Usage, make_llm
 from app.config import ApiSettings
 
 BASE = {
@@ -117,3 +117,36 @@ async def test_plain_text_ok_reply_is_an_llm_error() -> None:
         await llm.generate("i", "p")
     with pytest.raises(LLMError):
         [d async for d in llm.stream("i", "p")]
+
+
+async def test_gemini_reports_its_token_count() -> None:
+    tokens = {"prompt_tokens": 90, "completion_tokens": 10, "total_tokens": 130}  # with thinking
+    base = {"id": "x", "created": 0, "model": "m", "usage": tokens}
+    message = {"role": "assistant", "content": "Yes."}
+    reply = {
+        **base,
+        "object": "chat.completion",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+    }
+    event = {
+        **base,
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {"content": "Yes."}, "finish_reason": None}],
+    }
+    last = {**event, "choices": []}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        if not body.get("stream"):
+            return httpx2.Response(200, json=reply)
+        assert body["stream_options"] == {"include_usage": True}
+        sse = "".join(f"data: {json.dumps(e)}\n\n" for e in (event, last)) + "data: [DONE]\n\n"
+        return httpx2.Response(
+            200, content=sse.encode(), headers={"content-type": "text/event-stream"}
+        )
+
+    llm, _ = gemini(handler)
+    whole, streamed = Usage(), Usage()
+    assert await llm.generate("i", "p", whole) == "Yes."
+    assert [d async for d in llm.stream("i", "p", streamed)] == ["Yes."]
+    assert whole.total_tokens == streamed.total_tokens == 130

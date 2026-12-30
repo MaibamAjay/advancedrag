@@ -355,7 +355,7 @@ def test_llm_sees_masked_pii_but_search_does_not(
     prompts: list[str] = []
     generate = fake_llm.generate
 
-    async def spy(instructions: str, prompt: str) -> str:
+    async def spy(instructions: str, prompt: str, *_: object) -> str:
         prompts.append(prompt)
         return await generate(instructions, prompt)
 
@@ -435,7 +435,7 @@ def test_unclear_question_is_rewritten_for_the_search_only(
     prompts: dict[bool, str] = {}
     generate = fake_llm.generate
 
-    async def spy(instructions: str, prompt: str) -> str:
+    async def spy(instructions: str, prompt: str, *_: object) -> str:
         prompts[instructions == INSTRUCTIONS] = prompt
         if instructions != INSTRUCTIONS:
             return await generate(instructions, prompt)
@@ -467,7 +467,7 @@ def test_unclear_question_found_unrelated_is_blocked(
     )
     calls: list[str] = []
 
-    async def spy(instructions: str, prompt: str) -> str:
+    async def spy(instructions: str, prompt: str, *_: object) -> str:
         calls.append(instructions)
         return "Unrelated."
 
@@ -495,7 +495,7 @@ def test_follow_up_is_completed_from_the_conversation(
     answered: list[str] = []
     generate = fake_llm.generate
 
-    async def spy(instructions: str, prompt: str) -> str:
+    async def spy(instructions: str, prompt: str, *_: object) -> str:
         if instructions == FOLLOW_UP_INSTRUCTIONS:
             asked.append(prompt)
             return reply

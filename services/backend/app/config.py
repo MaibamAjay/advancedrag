@@ -91,6 +91,13 @@ class ApiSettings(CommonSettings):
     min_dense_similarity: float = Field(default=0.45, ge=-1.0, le=1.0)
     llm_timeout_s: float = Field(default=60.0, gt=0)
 
+    # Language model use per user (app/clients/usage.py). Defaults share Gemini's free tier
+    # (15 requests a minute, 500 a day) between two people at a time.
+    llm_max_active_users: int = Field(default=2, gt=0)  # with calls in the same minute
+    llm_user_rpm: int = Field(default=7, gt=0)
+    llm_user_tpm: int = Field(default=100_000, gt=0)
+    llm_user_rph: int = Field(default=20, gt=0)
+
     # Guardrails (app/guardrails)
     gibberish_max_score: float = Field(default=3.6, gt=0)  # Markov score; higher is stranger
     # Topical score, 0 (unrelated) to 1 (related): see app/guardrails/topical.py.

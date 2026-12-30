@@ -20,6 +20,7 @@ from app.api.health import Probe
 from app.auth.oauth import build_oauth
 from app.clients.llm import LLMClient, make_llm
 from app.clients.redis import make_async_redis
+from app.clients.usage import UsageLimiter
 from app.config import ApiSettings, get_api_settings
 from app.db.engine import make_async_engine
 from app.db.session import make_sessionmaker
@@ -29,7 +30,6 @@ from app.logs import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.rag.embeddings import Encoders, load_encoders
 from app.rag.rerank import NoopReranker
-from app.rag.rewrite import LLMRewriter
 from app.search.client import make_async_client
 from app.search.setup import check_search_ready, ensure_search
 from app.storage.base import LocalStorage
@@ -138,6 +138,7 @@ def create_app(
         app.state.engine = engine
         app.state.sessionmaker = make_sessionmaker(engine)
         app.state.redis = redis
+        app.state.usage_limiter = UsageLimiter(redis, settings)
         app.state.opensearch = opensearch
         app.state.storage = LocalStorage(settings.storage_dir)
         app.state.job_queue = job_queue or CeleryJobQueue(settings.redis_url)
@@ -168,7 +169,6 @@ def create_app(
     app.state.settings = settings
     app.state.oauth = build_oauth(settings, transport=oauth_transport)
     app.state.llm = llm or make_llm(settings)
-    app.state.query_rewriter = LLMRewriter(app.state.llm)
     app.state.reranker = NoopReranker()
 
     # Middleware added last runs first: RequestContext wraps everything.
