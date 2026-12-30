@@ -2,9 +2,9 @@
 name: frontend
 
 on:
-  # No path filter on main: production uses one tag for all images, so each commit needs them all.
+  # No path filter on pushes: production uses one tag for all images, so each commit needs them all.
   push:
-    branches: [main]
+    branches: [main, staging, develop]
   pull_request:
     paths: ["services/frontend/**", ".github/workflows/frontend.yml"]
 

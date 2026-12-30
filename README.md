@@ -351,9 +351,9 @@ Five GitHub Actions workflows live in `.github/workflows/`:
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `backend.yml` | Pull requests changing `services/backend/`; every push to `main` | uv (locked, cached), ruff, pytest against Postgres, Redis and OpenSearch service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
-| `frontend.yml` | Pull requests changing `services/frontend/`; every push to `main` | `npm ci`, lint (oxlint), type check, Vitest. On `main`: builds and pushes `rag-frontend`. |
-| `evaluator.yml` | Pull requests changing `services/evaluator/` or `eval/golden.jsonl`; every push to `main` | uv (locked), ruff, pytest (fakes only). On `main`: builds and pushes `rag-evaluator`. |
+| `backend.yml` | Pull requests changing `services/backend/`; every push to `develop`, `staging` and `main` | uv (locked, cached), ruff, pytest against Postgres, Redis and OpenSearch service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
+| `frontend.yml` | Pull requests changing `services/frontend/`; every push to `develop`, `staging` and `main` | `npm ci`, lint (oxlint), type check, Vitest. On `main`: builds and pushes `rag-frontend`. |
+| `evaluator.yml` | Pull requests changing `services/evaluator/` or `eval/golden.jsonl`; every push to `develop`, `staging` and `main` | uv (locked), ruff, pytest (fakes only). On `main`: builds and pushes `rag-evaluator`. |
 | `e2e.yml` | Pull requests touching services, deploy, eval or Compose | Full stack with fake providers, real Docling on `eval/sample.pdf` (models cached between runs), `eval/e2e.py`. Logs are attached on failure. |
 | `slow-tests.yml` | Mondays and on demand | `pytest -m slow`: real Docling models, tokenizer, OCR |
 
@@ -369,7 +369,8 @@ all four, because production uses one `TAG` for all of them. Check the workflow 
 | `staging` | Testing a deployment: merge `develop` into it, then deploy it with the staging Compose file. |
 | `main` | Released code: merge `staging` into it. CI then publishes the images production uses. |
 
-CI checks run on pull requests and on pushes to `main`, not on direct pushes to `develop` or `staging`.
+The backend, frontend, evaluator and secret checks run on every push to these branches. The end-to-end
+test runs on pull requests only.
 
 ## Deploying to staging
 
