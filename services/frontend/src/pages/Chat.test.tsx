@@ -1,7 +1,20 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, Citation, DocumentInfo } from "../api";
 import Chat, { Citations, renderAnswer } from "./Chat";
+
+const credit = (used: number, limit: number) => ({ used, limit, remaining: limit - used });
+
+beforeEach(() => {
+  let calls = 0; // the usage as it is after each answer
+  vi.spyOn(api, "usage").mockImplementation(async () => ({
+    minute_tokens: credit(calls * 600, 100_000),
+    minute_requests: credit(calls, 7),
+    hour_requests: credit(calls++, 20),
+    hour_tokens: 0,
+    today_tokens: 0,
+  }));
+});
 
 afterEach(() => {
   cleanup();
@@ -104,6 +117,7 @@ describe("Chat", () => {
     fireEvent.change(box, { target: { value: "Refund window?" } });
     fireEvent.click(screen.getByRole("button", { name: "Ask" }));
     expect(await screen.findByRole("button", { name: "1 source" })).toBeTruthy();
+    expect(await screen.findByText(/99,400 tokens and 6 AI requests this minute · 19 AI requests/)).toBeTruthy();
     // The sources sit in the references panel, not under the answer.
     const refs = screen.getByRole("complementary", { name: "References" });
     expect(refs.textContent).toContain("For: Refund window?");

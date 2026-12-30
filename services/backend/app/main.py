@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.api import admin, auth, chat, documents, health
+from app.api import admin, auth, chat, documents, health, usage
 from app.api.errors import register_error_handlers
 from app.api.health import Probe
 from app.auth.oauth import build_oauth
@@ -190,6 +190,7 @@ def create_app(
     app.include_router(documents.router, prefix="/api")
     app.include_router(chat.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")
+    app.include_router(usage.router, prefix="/api")
     return app
 
 

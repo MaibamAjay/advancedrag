@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from opensearchpy import OpenSearch
 from redis.asyncio import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.clients import usage
 from app.clients.llm import FakeLLM, LLMError, Usage
@@ -19,6 +20,7 @@ from app.clients.usage import (
     MeteredLLM,
     UsageLimiter,
     UsageLimitError,
+    Used,
     day_key,
     seconds_to_reset,
 )
@@ -216,6 +218,24 @@ async def test_parallel_calls_cannot_pass_the_limit(limiter: UsageLimiter) -> No
     assert sum(isinstance(r, UsageLimitError) for r in results) == 8
 
 
+async def test_used_counts_the_reported_tokens(limiter: UsageLimiter, clock: Clock) -> None:
+    clock.now = datetime(2026, 12, 30, 22, 0, tzinfo=QUOTA_TZ).timestamp()
+    user, other = uuid.uuid4(), uuid.uuid4()
+    assert await limiter.used(user) == Used(0, 0, 0, 0, 0)
+    await limiter.settle(await limiter.reserve(user, 100), Usage(700))
+    clock.now += 60  # the first call leaves the minute, as in the limit itself
+    await limiter.settle(await limiter.reserve(user, 100), Usage(40))
+    await limiter.reserve(user, 5)  # the provider sent no count: the estimate stays
+    await limiter.reserve(other, 9)
+    await limiter.reserve(None, 9)
+    assert await limiter.used(user) == Used(2, 45, 3, 745, 745)
+    assert await limiter.used(other) == Used(1, 9, 1, 9, 9)
+    clock.now += 3540
+    assert await limiter.used(user) == Used(0, 0, 2, 45, 745)
+    clock.now += 3600  # midnight in California
+    assert await limiter.used(user) == Used(0, 0, 0, 0, 0)
+
+
 async def test_calls_are_allowed_when_redis_is_down(caplog: pytest.LogCaptureFixture) -> None:
     redis = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=1)
     limiter = UsageLimiter(redis, ApiSettings())  # type: ignore[call-arg]
@@ -284,3 +304,40 @@ def test_second_opinion_counts_too(client: TestClient, fake_llm: FakeLLM) -> Non
         assert ask(client, question).status_code == 200
     assert ask(client, question).status_code == 429
     assert fake_llm.calls == 7
+
+
+def test_usage_shows_only_your_own_credit(
+    client: TestClient,
+    search: OpenSearch,  # noqa: F811
+    fake_llm: FakeLLM,
+) -> None:
+    assert client.get("/api/usage").status_code == 401
+    owner = sign_in(client, "a@example.org")
+    index_chunks(search, owner, "policies.pdf", [REFUND])
+    assert ask(client, QUESTION, stream=True).status_code == 200
+    body = client.get("/api/usage").json()
+    tokens = body["today_tokens"]
+    assert tokens > 0 and body["hour_tokens"] == tokens
+    assert body["minute_tokens"] == {
+        "used": tokens,
+        "limit": 100_000,
+        "remaining": 100_000 - tokens,
+    }
+    assert body["minute_requests"] == {"used": 1, "limit": 7, "remaining": 6}
+    assert body["hour_requests"] == {"used": 1, "limit": 20, "remaining": 19}
+    assert fake_llm.calls == 1  # reading the usage costs nothing
+
+    sign_in(client, "b@example.org")
+    assert client.get("/api/usage").json()["today_tokens"] == 0
+
+
+def test_usage_is_503_when_redis_is_down(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sign_in(client, "a@example.org")
+
+    async def down(*_: object) -> Used:
+        raise RedisConnectionError
+
+    monkeypatch.setattr(UsageLimiter, "used", down)
+    assert client.get("/api/usage").status_code == 503

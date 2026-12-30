@@ -14,6 +14,7 @@ import {
 import { BRAND } from "../brand";
 import { Icon } from "../icons";
 import { formatSize } from "./Documents";
+import { UsageNote, useUsage } from "./Usage";
 
 interface Turn {
   id: number;
@@ -144,6 +145,7 @@ export default function Chat({ documents, onDocumentsChanged }: Props) {
   // The answer whose sources the references panel shows (default: the latest one).
   const [activeTurnId, setActiveTurnId] = useState<number | null>(null);
   const [focusedCite, setFocusedCite] = useState<number | null>(null);
+  const { usage, refresh: refreshUsage } = useUsage();
   const nextId = useRef(1);
   const threadRef = useRef<HTMLDivElement>(null);
   const questionRef = useRef<HTMLTextAreaElement>(null);
@@ -204,6 +206,7 @@ export default function Chat({ documents, onDocumentsChanged }: Props) {
       }));
     } finally {
       setBusy(false);
+      refreshUsage();
     }
   }
 
@@ -364,6 +367,7 @@ export default function Chat({ documents, onDocumentsChanged }: Props) {
                 <span>{busy ? "Answering…" : "Ask"}</span>
               </button>
             </div>
+            <UsageNote usage={usage} />
           </form>
         </div>
       </section>

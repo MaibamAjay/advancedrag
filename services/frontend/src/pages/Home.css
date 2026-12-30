@@ -525,6 +525,10 @@
   gap: 8px;
 }
 
+.app .usage-empty {
+  color: var(--error);
+}
+
 /* Answers and citations */
 .app .answer {
   white-space: pre-wrap;

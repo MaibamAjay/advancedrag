@@ -3,7 +3,8 @@
 -- services/backend/app/clients/ and services/evaluator/evaluator/ hold the same file (tested).
 --
 -- KEYS: 1 the application's calls of the last minute, 2 its calls today (a counter),
---       3 one user's calls of the last hour (left out for calls that belong to no user)
+--       3 one user's calls of the last hour, 4 that user's tokens today (a counter);
+--       3 and 4 are left out for calls that belong to no user
 -- ARGV: 1 now, 2 call id, 3 tokens, 4 seconds until the daily quota resets,
 --       5-7 application: calls/minute, tokens/minute, calls/day
 --       8-10 user: calls/minute, tokens/minute, calls/hour
@@ -66,5 +67,7 @@ redis.call('EXPIRE', KEYS[2], 172800)
 if KEYS[3] then
   redis.call('ZADD', KEYS[3], ARGV[1], call)
   redis.call('EXPIRE', KEYS[3], 3600)
+  redis.call('INCRBY', KEYS[4], ARGV[3])
+  redis.call('EXPIRE', KEYS[4], 172800)
 end
 return {'', 0}

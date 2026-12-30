@@ -12,6 +12,8 @@ model cost nothing. Retries are calls too, so they are made here and not by the 
 Minutes and hours are sliding windows in Redis (reserve_call.lua). A call is recorded before it is
 made, with its prompt's estimated tokens; the provider's own count (prompt + reply) replaces the
 estimate afterwards. So one reply can go over a token limit; the next call waits.
+
+The same counts, and each user's tokens today, are what GET /api/usage shows (UsageLimiter.used).
 """
 
 import asyncio
@@ -44,6 +46,14 @@ RETRY_DELAY_S = 0.5  # doubles each time
 
 def day_key(now: float) -> str:
     return f"llm:day:{datetime.fromtimestamp(now, QUOTA_TZ):%Y-%m-%d}"
+
+
+def user_calls_key(user_id: uuid.UUID) -> str:
+    return f"llm:calls:user:{user_id}"
+
+
+def user_day_key(user_id: uuid.UUID, now: float) -> str:
+    return f"llm:tokens:user:{user_id}:{datetime.fromtimestamp(now, QUOTA_TZ):%Y-%m-%d}"
 
 
 def seconds_to_reset(now: float) -> int:
@@ -84,6 +94,18 @@ class Reservation:
     call_id: str
     at: float
     tokens: int
+    day_tokens_key: str | None = None  # the user's total for the day
+
+
+@dataclass(frozen=True)
+class Used:
+    """What one user has used in the chat: the last minute, the last hour and today."""
+
+    minute_calls: int
+    minute_tokens: int
+    hour_calls: int
+    hour_tokens: int
+    day_tokens: int
 
 
 class UsageLimiter:
@@ -113,11 +135,12 @@ class UsageLimiter:
         Like the login limit, allows the call if Redis is unreachable, and logs it (None).
         """
         s, now = self.settings, self.clock()
-        calls = (APP_CALLS_KEY, *([f"llm:calls:user:{user_id}"] if user_id else []))
-        call = Reservation(calls, uuid.uuid4().hex, now, tokens)
+        calls = (APP_CALLS_KEY, *([user_calls_key(user_id)] if user_id else []))
+        day_tokens = user_day_key(user_id, now) if user_id else None
+        call = Reservation(calls, uuid.uuid4().hex, now, tokens, day_tokens)
         try:
             reason, wait = await self._reserve(
-                keys=[calls[0], day_key(now), *calls[1:]],
+                keys=[calls[0], day_key(now), *calls[1:], *([day_tokens] if day_tokens else [])],
                 args=[
                     repr(now),
                     call.call_id,
@@ -150,9 +173,28 @@ class UsageLimiter:
                     pipe.zadd(key, {f"{call.call_id}:{usage.total_tokens}": call.at})
                     pipe.zrem(key, f"{call.call_id}:{call.tokens}")
                     pipe.expire(key, window)
+                if call.day_tokens_key:
+                    pipe.incrby(call.day_tokens_key, usage.total_tokens - call.tokens)
                 await pipe.execute()
         except RedisError as exc:
             logger.warning("llm token count not saved: %s", type(exc).__name__)
+
+    async def used(self, user_id: uuid.UUID) -> Used:
+        """Reads only. Raises RedisError: a wrong zero would look like unused credit."""
+        now = self.clock()
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.zrangebyscore(user_calls_key(user_id), f"({now - 3600!r}", "+inf", withscores=True)
+            pipe.get(user_day_key(user_id, now))
+            calls, day_tokens = await pipe.execute()
+        hour = [(int(call.rsplit(b":", 1)[1]), at) for call, at in calls]
+        minute = [tokens for tokens, at in hour if at > now - 60]
+        return Used(
+            minute_calls=len(minute),
+            minute_tokens=sum(minute),
+            hour_calls=len(hour),
+            hour_tokens=sum(tokens for tokens, _ in hour),
+            day_tokens=int(day_tokens or 0),
+        )
 
 
 class MeteredLLM:
