@@ -35,7 +35,7 @@ from app.worker.ingest import Resources, delete_chunks
 logger = logging.getLogger(__name__)
 
 MAX_CHUNKS = 10_000  # OpenSearch's result window
-MAX_WAIT_S = 600  # per LLM call, for the application's limits per minute
+MAX_WAIT_S = 600  # per LLM call, for the limits per minute
 
 
 class TopicsUnavailable(Exception):
@@ -56,7 +56,9 @@ def _load_topics(search: OpenSearch, settings: WorkerSettings, doc_id: uuid.UUID
     return build_topics(chunks, settings.topic_max_chars, settings.topic_max_topics)
 
 
-def _write(settings: WorkerSettings, topics: list[Topic]) -> tuple[Profile, list[list[str]]]:
+def _write(
+    settings: WorkerSettings, topics: list[Topic], owner_id: uuid.UUID
+) -> tuple[Profile, list[list[str]]]:
     if settings.llm_provider == "fake":
         return fake_profile(topics), fake_questions(topics)
     key = settings.gemini_api_key
@@ -66,8 +68,8 @@ def _write(settings: WorkerSettings, topics: list[Topic]) -> tuple[Profile, list
     async def run() -> tuple[Profile, list[list[str]]]:
         gemini = make_gemini(key, settings.llm_model, settings.llm_timeout_s)
         redis = make_async_redis(settings.redis_url)
-        # Shares the application's limits with the chat, but uses none of the owner's own.
-        llm = MeteredLLM(gemini, UsageLimiter(redis, settings), None, MAX_WAIT_S)
+        # Counts for the owner, like their questions in the chat.
+        llm = MeteredLLM(gemini, UsageLimiter(redis, settings), owner_id, MAX_WAIT_S)
         try:
             profile = await write_profile(llm, topics, settings.overview_max_chars)
             return profile, await write_questions(llm, topics, settings.topic_batch_size)
@@ -101,7 +103,7 @@ def index_topics(document_id: uuid.UUID, r: Resources) -> int:
     topics = _load_topics(r.search, r.settings, document_id)
     if not topics:
         raise TopicError("the document has no text")
-    profile, questions = _write(r.settings, topics)
+    profile, questions = _write(r.settings, topics, owner_id)
     rows = [
         {"kind": "question", "topic": t.title, "question": q}
         for t, qs in zip(topics, questions, strict=True)

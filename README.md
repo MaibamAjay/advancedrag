@@ -170,7 +170,7 @@ and names the variable. The most important ones:
 | --- | --- |
 | `LLM_PROVIDER`, `LLM_MODEL` | `gemini` (`GEMINI_API_KEY`), `openai` (`OPENAI_API_KEY`) or `fake` (tests) |
 | `LLM_APP_RPM`, `LLM_APP_TPM`, `LLM_APP_RPD` | The whole application (chat, document processing, evaluation judge): model calls per minute (14), tokens per minute (220,000), model calls per day until midnight Pacific time (450) |
-| `LLM_USER_RPM`, `LLM_USER_TPM`, `LLM_USER_RPH` | Per user in the chat: model calls per minute (7), tokens per minute (100,000), model calls per hour (20). A question makes 1 to 4 calls. Users see what they have left under the question box and on the Account tab (`GET /api/usage`). |
+| `LLM_USER_RPM`, `LLM_USER_TPM`, `LLM_USER_RPH` | Per user, for questions and uploads: model calls per minute (7), tokens per minute (100,000), model calls per hour (20). A question makes up to 4 calls, an upload up to 16 (usually 2). Uploads count toward the hour but are not stopped by it. |
 | `APP_ENV` | `development` or `production` (Secure cookies, no `/api/docs`) |
 | `PUBLIC_BASE_URL` | The public URL; SSO redirect URIs are built from it |
 | `EMBEDDING_PROVIDER` | `local` (real models) or `fake` (tests, CI) |

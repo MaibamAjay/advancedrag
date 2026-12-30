@@ -175,13 +175,14 @@ def test_without_a_gemini_key_only_the_topics_fail(
     assert (doc.status, doc.topic_status) == ("ready", "failed")
 
 
-def test_worker_calls_count_toward_the_applications_limits(
+def test_worker_calls_count_for_the_application_and_the_owner(
     clean_redis: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class Gemini:
         client = SimpleNamespace(close=AsyncMock())
 
-        async def generate(self, instructions: str, prompt: str, _usage: Usage) -> str:
+        async def generate(self, instructions: str, prompt: str, usage: Usage) -> str:
+            usage.total_tokens = 500
             if instructions == PROFILE_INSTRUCTIONS:
                 return json.dumps(PROFILE)
             return reply(*range(1, prompt.count("### Topic") + 1))
@@ -190,11 +191,13 @@ def test_worker_calls_count_toward_the_applications_limits(
     settings = WorkerSettings(  # type: ignore[call-arg]
         llm_provider="gemini", gemini_api_key="k", topic_batch_size=2
     )
-    _, questions = worker_topics._write(settings, [Topic("t", "x")] * 5)
+    owner = uuid.uuid4()
+    _, questions = worker_topics._write(settings, [Topic("t", "x")] * 5, owner)
     assert len(questions) == 5
     redis = Redis.from_url(settings.redis_url)
     assert redis.zcard("llm:calls:app") == 4  # the overview and three batches
-    assert redis.keys("llm:calls:user:*") == []
+    calls = redis.zrange(f"llm:calls:user:{owner}", 0, -1)
+    assert [c.rsplit(b":", 1)[1] for c in calls] == [b"500"] * 4
     redis.close()
 
 

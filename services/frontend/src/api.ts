@@ -248,21 +248,6 @@ export interface EvaluationsResponse {
   offline: OfflineControl;
 }
 
-export interface Credit {
-  used: number;
-  limit: number;
-  remaining: number;
-}
-
-/** The signed-in user's language model use in the chat. */
-export interface Usage {
-  minute_tokens: Credit;
-  minute_requests: Credit;
-  hour_requests: Credit;
-  hour_tokens: number;
-  today_tokens: number; // since midnight Pacific time
-}
-
 export const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".pptx", ".html", ".htm", ".md", ".markdown", ".txt"];
 
 export const api = {
@@ -283,7 +268,6 @@ export const api = {
     return apiFetch<DocumentInfo>("/documents", { method: "POST", body });
   },
   deleteDocument: (id: string) => apiFetch<void>(`/documents/${id}`, { method: "DELETE" }),
-  usage: () => apiFetch<Usage>("/usage"),
   evaluations: () => apiFetch<EvaluationsResponse>("/admin/evaluations"),
   startOfflineRun: (categories: string[] | null) =>
     apiFetch<EvalRun>("/admin/evaluations/offline/runs", {

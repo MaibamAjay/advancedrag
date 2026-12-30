@@ -5,7 +5,6 @@ import { BRAND, BrandMark } from "../brand";
 import Admin from "./Admin";
 import Chat from "./Chat";
 import Documents from "./Documents";
-import { UsageCard } from "./Usage";
 
 type Tab = "chat" | "documents" | "account" | "admin";
 const POLL_MS = 3000;
@@ -135,7 +134,6 @@ export default function Home({ user, onSignedOut }: Props) {
                 </div>
               )}
             </div>
-            <UsageCard />
           </section>
         )}
       </main>

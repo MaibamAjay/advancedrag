@@ -51,7 +51,7 @@ class CommonSettings(DatabaseSettings):
     llm_app_rpm: int = Field(default=14, gt=0)
     llm_app_tpm: int = Field(default=220_000, gt=0)
     llm_app_rpd: int = Field(default=450, gt=0)
-    # Per user, in the chat: calls and tokens a minute, calls an hour.
+    # Per user (questions and uploads): calls and tokens a minute, calls an hour.
     llm_user_rpm: int = Field(default=7, gt=0)
     llm_user_tpm: int = Field(default=100_000, gt=0)
     llm_user_rph: int = Field(default=20, gt=0)
