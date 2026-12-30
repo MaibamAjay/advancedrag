@@ -1,10 +1,10 @@
-# Evaluator: lint and unit tests on every change; image to GHCR after a merge to main.
+# Evaluator: lint and unit tests; image to GHCR after every merge to main.
 name: evaluator
 
 on:
+  # No path filter on main: production uses one tag for all images, so each commit needs them all.
   push:
     branches: [main]
-    paths: ["services/evaluator/**", "eval/golden.jsonl", ".github/workflows/evaluator.yml"]
   pull_request:
     paths: ["services/evaluator/**", "eval/golden.jsonl", ".github/workflows/evaluator.yml"]
 

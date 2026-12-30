@@ -349,15 +349,15 @@ Five GitHub Actions workflows live in `.github/workflows/`:
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `backend.yml` | Changes under `services/backend/` | uv (locked, cached), ruff, pytest against Postgres, Redis and OpenSearch service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
-| `frontend.yml` | Changes under `services/frontend/` | `npm ci`, lint (oxlint), type check, Vitest. On `main`: builds and pushes `rag-frontend`. |
-| `evaluator.yml` | Changes under `services/evaluator/` or `eval/golden.jsonl` | uv (locked), ruff, pytest (fakes only). On `main`: builds and pushes `rag-evaluator`. |
+| `backend.yml` | Pull requests changing `services/backend/`; every push to `main` | uv (locked, cached), ruff, pytest against Postgres, Redis and OpenSearch service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
+| `frontend.yml` | Pull requests changing `services/frontend/`; every push to `main` | `npm ci`, lint (oxlint), type check, Vitest. On `main`: builds and pushes `rag-frontend`. |
+| `evaluator.yml` | Pull requests changing `services/evaluator/` or `eval/golden.jsonl`; every push to `main` | uv (locked), ruff, pytest (fakes only). On `main`: builds and pushes `rag-evaluator`. |
 | `e2e.yml` | Pull requests touching services, deploy, eval or Compose | Full stack with fake providers, real Docling on `eval/sample.pdf` (models cached between runs), `eval/e2e.py`. Logs are attached on failure. |
 | `slow-tests.yml` | Mondays and on demand | `pytest -m slow`: real Docling models, tokenizer, OCR |
 
 Pull requests run checks only. Images are pushed only after a merge to `main`, to
-`ghcr.io/<owner>/rag-{api,worker,frontend,evaluator}:<commit-sha>`, never `latest`. Check the workflow
-files locally with `make lint-workflows`.
+`ghcr.io/<owner>/rag-{api,worker,frontend,evaluator}:<commit-sha>`, never `latest`. Every merge builds
+all four, because production uses one `TAG` for all of them. Check the workflow files locally with `make lint-workflows`.
 
 ## Deploying to production
 

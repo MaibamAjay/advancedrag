@@ -1,10 +1,10 @@
-# Backend: lint and tests on every change; images to GHCR after a merge to main.
+# Backend: lint and tests; images to GHCR after every merge to main.
 name: backend
 
 on:
+  # No path filter on main: production uses one tag for all images, so each commit needs them all.
   push:
     branches: [main]
-    paths: ["services/backend/**", ".github/workflows/backend.yml"]
   pull_request:
     paths: ["services/backend/**", ".github/workflows/backend.yml"]
 

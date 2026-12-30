@@ -112,7 +112,7 @@ cd services/backend && uv run pre-commit install              # once per clone: 
 uv run --project services/backend --frozen --only-group secrets betterleaks git . --config=.betterleaks.toml --redact   # whole history, as in CI
 ```
 
-CI (`.github/workflows/`): `backend.yml`, `frontend.yml`, `e2e.yml` (PRs; base Compose + `.github/ci/docker-compose.e2e.yml`, fake providers, Docling models cached in `.ci-models/`), `slow-tests.yml` (weekly), `secrets.yml` (Betterleaks over the whole history, every PR and push to `main`). Images go to `ghcr.io/<owner lowercase>/rag-*:<sha>` on `main` only. No GitHub remote exists yet: workflows were checked with actionlint and by running the e2e flow locally, not on GitHub.
+CI (`.github/workflows/`): `backend.yml`, `frontend.yml`, `e2e.yml` (PRs; base Compose + `.github/ci/docker-compose.e2e.yml`, fake providers, Docling models cached in `.ci-models/`), `slow-tests.yml` (weekly), `secrets.yml` (Betterleaks over the whole history, every PR and push to `main`). Images go to `ghcr.io/<owner lowercase>/rag-*:<sha>` on `main` only; every push to `main` builds all four, because production uses one `TAG`. Remote: https://github.com/MaibamAjay/advancedrag (public).
 
 - Search index: `make search-init` (`docker compose run --rm backend python -m app.search.setup`); the backend also does it at startup.
 
