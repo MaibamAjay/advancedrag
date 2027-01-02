@@ -29,10 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: OpenSearch needs vm.max_map_count
-        run: sudo sysctl -w vm.max_map_count=262144
-
-      - name: CI .env (fake embedding and LLM providers, generated secrets)
+      - name: CI .env (fake search, embedding and LLM providers, generated secrets)
         run: |
           cp .env.example .env
           set_env() { sed -i "s|^$1=.*|$1=$2|" .env; grep -q "^$1=" .env || echo "$1=$2" >> .env; }
@@ -41,6 +38,7 @@ jobs:
           set_env LLM_PROVIDER fake
           set_env LLM_MODEL fake
           set_env EMBEDDING_PROVIDER fake
+          set_env SEARCH_PROVIDER fake
           # Hash-based fake vectors are far less similar than real embeddings.
           set_env MIN_DENSE_SIMILARITY 0.1
           set_env TOPIC_MIN_SIMILARITY 0.1

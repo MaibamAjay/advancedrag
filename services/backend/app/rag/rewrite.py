@@ -15,7 +15,7 @@ import re
 from collections.abc import Sequence
 from typing import Protocol
 
-from app.clients.llm import LLMClient, LLMError
+from app.clients.llm import LLMError, TextGenerator
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ class QueryRewriter(Protocol):
 
 
 class LLMRewriter:
-    def __init__(self, llm: LLMClient) -> None:
+    def __init__(self, llm: TextGenerator) -> None:
         self.llm = llm
 
     async def _ask(self, instructions: str, prompt: str) -> str:

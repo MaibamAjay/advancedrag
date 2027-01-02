@@ -5,7 +5,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from app.clients.llm import LLMClient
+from app.clients.llm import TextGenerator
 from app.config import ApiSettings
 from app.guardrails.base import Block
 from app.guardrails.injection import (
@@ -68,7 +68,7 @@ class Guardrails:
             return pii.block, unchecked, 0.0
         return None, pii, self.injection.score(question) if self.injection else 0.0
 
-    async def check(self, question: str, llm: LLMClient, has_history: bool = False) -> Checked:
+    async def check(self, question: str, llm: TextGenerator, has_history: bool = False) -> Checked:
         """Raises LLMError when the second opinion is needed but the LLM is unavailable."""
         block, pii, score = await asyncio.to_thread(self._check_local, question, has_history)
         if block is None and score > self.block_min:

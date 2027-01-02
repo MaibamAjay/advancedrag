@@ -28,6 +28,11 @@ class Settings(BaseSettings):
 
     eval_rpm: float = Field(default=8, gt=0)  # Gemini calls per minute (answers + judge)
     eval_daily_call_cap: int = Field(default=350, ge=0)  # per Pacific-time day
+    # Every Gemini call of the application, the judge's included (evaluator/quota.py). The backend
+    # has the same three.
+    llm_app_rpm: int = Field(default=14, gt=0)
+    llm_app_tpm: int = Field(default=220_000, gt=0)
+    llm_app_rpd: int = Field(default=450, gt=0)
     eval_k: int = Field(default=5, gt=0)  # hit rate @k
     eval_data_dir: Path = Path("/data/eval")  # golden.jsonl and the two sample documents
     eval_cache_dir: Path = Path("/cache")  # judge replies, by prompt

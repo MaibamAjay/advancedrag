@@ -4,7 +4,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
-from opensearchpy.exceptions import ConnectionError as SearchConnectionError
+from pinecone import PineconeConnectionError
 
 import app.worker.tasks as tasks
 from app.rag.parsing import ParseError
@@ -36,8 +36,8 @@ def test_transient_error_is_retried_not_failed(
     monkeypatch: pytest.MonkeyPatch, failed: list
 ) -> None:
     # Called directly (outside a worker) Celery's retry() re-raises the original error.
-    with pytest.raises(SearchConnectionError):
-        run_with(monkeypatch, SearchConnectionError("N/A", "connection refused", None), retries=0)
+    with pytest.raises(PineconeConnectionError):
+        run_with(monkeypatch, PineconeConnectionError("connection refused"), retries=0)
     assert failed == []
 
 
@@ -46,10 +46,10 @@ def test_transient_error_after_last_retry_fails_the_document(
 ) -> None:
     run_with(
         monkeypatch,
-        SearchConnectionError("N/A", "connection refused", None),
+        PineconeConnectionError("connection refused"),
         retries=tasks.MAX_RETRIES,
     )
-    assert failed == [(DOC_ID, "Processing failed (ConnectionError).")]
+    assert failed == [(DOC_ID, "Processing failed (PineconeConnectionError).")]
 
 
 def test_parse_error_fails_at_once_with_its_message(

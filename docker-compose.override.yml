@@ -49,9 +49,6 @@ services:
   db:
     ports: ["127.0.0.1:5433:5432"]   # 5433: a native Postgres often owns 5432 on dev machines
 
-  opensearch:
-    ports: ["127.0.0.1:9200:9200"]   # inspect the index from your laptop only
-
   redis:
     ports: ["127.0.0.1:6379:6379"]   # backend tests run against it from the host
 

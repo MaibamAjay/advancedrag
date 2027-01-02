@@ -10,6 +10,11 @@ BASE = {
 }
 
 
+def test_pinecone_provider_requires_api_key() -> None:
+    with pytest.raises(ValueError, match="PINECONE_API_KEY"):
+        ApiSettings(**BASE, llm_provider="fake", search_provider="pinecone")
+
+
 def test_openai_provider_requires_api_key() -> None:
     with pytest.raises(ValueError, match="OPENAI_API_KEY"):
         ApiSettings(**BASE, llm_provider="openai")

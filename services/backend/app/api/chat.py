@@ -7,6 +7,8 @@ rewrite the question, or go on; a follow-up is first completed from the conversa
 source.
 
 A blocked question gets a normal response with `guardrail` set and no generated answer.
+Every LLM call counts toward the user's and the application's limits (app/clients/usage.py); over a
+limit: 429.
 """
 
 import asyncio
@@ -19,13 +21,13 @@ from dataclasses import dataclass, field, replace
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from opensearchpy import AsyncOpenSearch
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import CurrentUser, SettingsDep
-from app.clients.llm import LLMClient, LLMError
+from app.clients.llm import LLMError
+from app.clients.usage import MeteredLLM, UsageLimitError
 from app.config import ApiSettings
 from app.db.models import Document
 from app.db.session import SessionDep
@@ -40,13 +42,11 @@ from app.rag.rerank import Reranker
 from app.rag.retrieval import (
     RetrievedChunk,
     best_dense_similarity,
-    build_hybrid_query,
-    dense_subquery,
     hybrid_search,
-    sparse_subquery,
-    subquery_ranks,
+    query_ranks,
 )
-from app.rag.rewrite import UNRELATED, QueryRewriter, search_text, unmask
+from app.rag.rewrite import UNRELATED, LLMRewriter, search_text, unmask
+from app.search.base import Rrf, SearchStore
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +166,7 @@ async def _retrieve(
     session: AsyncSession,
     owner_id: uuid.UUID,
     body: ChatRequest,
+    llm: MeteredLLM,
 ) -> Retrieval:
     state = request.app.state
     encoders: Encoders | None = state.encoders
@@ -176,16 +177,16 @@ async def _retrieve(
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Safety checks are not available yet"
         )
-    rewriter: QueryRewriter = state.query_rewriter
+    rewriter = LLMRewriter(llm)
     reranker: Reranker = state.reranker
-    search: AsyncOpenSearch = state.opensearch
-    index = settings.opensearch_index
+    search: SearchStore = state.search
 
-    checked = await guardrails.check(body.question.strip(), state.llm, bool(body.history))
+    checked = await guardrails.check(body.question.strip(), llm, bool(body.history))
     if checked.block:
         return _blocked(checked)
 
-    # Search is local, so it uses the question as typed: a masked name could not be found.
+    # The search uses the question as typed: a masked name could not be found. Pinecone gets its
+    # vectors, never its text.
     question = body.question.strip()
 
     async def match(text: str) -> TopicMatch | None:
@@ -194,7 +195,6 @@ async def _retrieve(
         return await match_topic(
             session,
             search,
-            settings.topics_index,
             vectors[0],
             state.request_vectors,
             settings.topic_min_similarity,
@@ -238,7 +238,6 @@ async def _retrieve(
         overviews = await load_overviews(
             session,
             search,
-            settings.topics_index,
             owner_id,
             body.document_id if topic.general else topic.document_id,
             settings.context_top_k,
@@ -257,23 +256,20 @@ async def _retrieve(
     encode_ms = _ms(start)
 
     start = time.perf_counter()
-    query = build_hybrid_query(
-        vector,
-        tokens,
-        owner_id,
-        size=settings.context_top_k,
-        candidates=settings.candidates_per_query,
-        document_id=body.document_id,
-        rewritten=rewritten_query,
-    )
+    versions = [(vector, tokens), *([rewritten_query] if rewritten_query else [])]
     chunks, similarity = await asyncio.gather(
-        hybrid_search(search, index, settings.opensearch_pipeline, query),
-        best_dense_similarity(search, index, vector, owner_id, body.document_id),
+        hybrid_search(
+            search,
+            versions,
+            owner_id,
+            size=settings.context_top_k,
+            rrf=Rrf(settings.candidates_per_query, settings.rrf_k),
+            document_id=body.document_id,
+        ),
+        best_dense_similarity(search, vector, owner_id, body.document_id),
     )
     if rewritten_query and similarity is not None:
-        other = await best_dense_similarity(
-            search, index, rewritten_query[0], owner_id, body.document_id
-        )
+        other = await best_dense_similarity(search, rewritten_query[0], owner_id, body.document_id)
         similarity = max(similarity, other or similarity)
     search_ms = round(_ms(start) + topic_ms, 1)
 
@@ -286,18 +282,12 @@ async def _retrieve(
     debug = None
     if body.debug and chunks:
         dense_ranks, sparse_ranks = await asyncio.gather(
-            subquery_ranks(
-                search,
-                index,
-                dense_subquery(vector, owner_id, settings.candidates_per_query, body.document_id),
-                settings.candidates_per_query,
-            ),
-            subquery_ranks(
-                search,
-                index,
-                sparse_subquery(tokens, owner_id, body.document_id),
-                settings.candidates_per_query,
-            ),
+            *(
+                query_ranks(
+                    search, query, owner_id, settings.candidates_per_query, body.document_id
+                )
+                for query in (vector, tokens)
+            )
         )
         debug = [
             DebugChunk(
@@ -373,19 +363,24 @@ def _sse(event: str, data: object) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-async def _stream(r: Retrieval, llm: LLMClient) -> AsyncIterator[str]:
-    """Events: `token` {text} ... then `done` (the full ChatResponse) or `error` {detail}."""
+async def _stream(r: Retrieval, deltas: AsyncIterator[str] | None) -> AsyncIterator[str]:
+    """Events: `token` {text} ... then `done` (the full ChatResponse) or `error` {detail}.
+
+    `deltas` is the generated answer; None when there is nothing to generate.
+    """
     start = time.perf_counter()
-    if r.no_answer:
+    if deltas is None:
         yield _sse("token", {"text": r.refusal})
         yield _sse("done", _response(r, r.refusal, 0.0).model_dump(mode="json"))
         return
-    instructions, prompt = build_prompt(r.question, r.chunks)
     parts: list[str] = []
     try:
-        async for delta in llm.stream(instructions, prompt):
+        async for delta in deltas:
             parts.append(delta)
             yield _sse("token", {"text": delta})
+    except UsageLimitError as exc:  # on a retry: too late for a 429
+        yield _sse("error", {"detail": exc.detail, "request_id": request_id_var.get()})
+        return
     except LLMError as exc:
         logger.error("llm stream failed: %s", exc)
         yield _sse(
@@ -411,9 +406,9 @@ async def chat(
         )
         if owned is None:  # another user's document is "not found", never "forbidden"
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
-    llm: LLMClient = request.app.state.llm
+    llm = MeteredLLM(request.app.state.llm, request.app.state.usage_limiter, user.id)
     try:
-        retrieval = await _retrieve(request, settings, session, user.id, body)
+        retrieval = await _retrieve(request, settings, session, user.id, body, llm)
     except LLMError as exc:  # the injection check needed a second opinion
         logger.error("guardrail llm call failed: %s", exc)
         raise HTTPException(
@@ -421,8 +416,11 @@ async def chat(
         ) from None
 
     if body.stream:
+        deltas = None
+        if not retrieval.no_answer:
+            deltas = await llm.start_stream(*build_prompt(retrieval.question, retrieval.chunks))
         return StreamingResponse(
-            _stream(retrieval, llm),
+            _stream(retrieval, deltas),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

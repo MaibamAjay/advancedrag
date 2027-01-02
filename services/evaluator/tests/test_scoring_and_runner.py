@@ -7,7 +7,7 @@ from evaluator.golden import Case
 from evaluator.judge import Budget, DailyCounter, GeminiJudge
 from evaluator.runner import run_offline
 from evaluator.scoring import NO_ANSWER, score_case, summarize
-from tests.conftest import FakeRedis, FakeStore
+from tests.conftest import FakeQuota, FakeRedis, FakeStore
 
 
 class NoJudge(GeminiJudge):
@@ -15,7 +15,12 @@ class NoJudge(GeminiJudge):
 
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(
-            "none", "key", Budget(0, 60, DailyCounter(FakeRedis(), 0)), tmp_path, client=object()
+            "none",
+            "key",
+            Budget(0, 60, DailyCounter(FakeRedis(), 0)),
+            FakeQuota(),
+            tmp_path,
+            client=object(),
         )
 
     def _call(self, prompt: str) -> str:
@@ -67,9 +72,9 @@ def test_summarize() -> None:
 
 
 class FakeApp:
-    def __init__(self, fail_after: int | None = None) -> None:
+    def __init__(self, fail_after: int | None = None, status: int = 502) -> None:
         self.asked: list[str] = []
-        self.fail_after = fail_after
+        self.fail_after, self.status = fail_after, status
         self.closed = False
 
     def sign_in(self, email: str, password: str) -> None:
@@ -80,7 +85,7 @@ class FakeApp:
 
     def ask(self, question: str) -> dict[str, Any]:
         if self.fail_after is not None and len(self.asked) >= self.fail_after:
-            raise AppError(502, "The language model is unavailable")
+            raise AppError(self.status, "The language model is unavailable")
         self.asked.append(question)
         return response()
 
@@ -121,6 +126,16 @@ def test_run_scores_cases_and_resumes_after_a_stop(settings: Settings, tmp_path:
     assert done["summary"]["correct_refusals"] == {"count": 4, "total": 4}
     # No-answer replies skip the app's model and are not counted; the failed call is.
     assert done["chat_calls"] == 1
+
+
+def test_run_stops_at_the_apps_daily_limit(settings: Settings, tmp_path: Path) -> None:
+    store = FakeStore()
+    run_id = store.add_run(categories=["unanswerable"])
+    app = FakeApp(fail_after=1, status=429)
+    assert run(settings, store, run_id, app, tmp_path) == "stopped"
+    stopped = store.runs[run_id]
+    assert stopped["cases_done"] == 1 and "daily limit" in stopped["error"]
+    assert stopped["chat_calls"] == 0
 
 
 def test_run_fails_without_the_gemini_key(settings: Settings, tmp_path: Path) -> None:

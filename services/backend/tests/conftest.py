@@ -3,7 +3,8 @@
 Database tests run against a real Postgres database whose name must end in
 `_test` (default `rag_test` on localhost:5433, the dev db port; created fresh and migrated with
 Alembic for each run). Set TEST_DATABASE_URL to point elsewhere (CI does).
-Redis tests use database 15. When either is unreachable those tests are skipped.
+Redis tests use database 15, which also holds the fake search index. When either is
+unreachable those tests are skipped.
 """
 
 import asyncio
@@ -50,10 +51,7 @@ if not (make_url(TEST_DATABASE_URL).database or "").endswith("_test"):
 _TEST_ENV = {
     "DATABASE_URL": TEST_DATABASE_URL,
     "REDIS_URL": os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/15"),
-    "OPENSEARCH_URL": os.environ.get("TEST_OPENSEARCH_URL", "http://127.0.0.1:9200"),
-    # A separate index and pipeline, so tests never touch the dev data.
-    "OPENSEARCH_INDEX": "chunks_test",
-    "OPENSEARCH_PIPELINE": "hybrid-rrf-test",
+    "SEARCH_PROVIDER": "fake",  # rows in Redis; see tests/test_search.py for Pinecone
     "DENSE_DIM": "256",  # fake hash vectors: enough buckets that unrelated texts do not collide
     "STORAGE_DIR": tempfile.mkdtemp(prefix="rag-test-uploads-"),
     "LLM_PROVIDER": "fake",
@@ -66,9 +64,9 @@ _TEST_ENV = {
     "TOPIC_MIN_SIMILARITY": "0.5",
     "PROMPT_GUARD_PROVIDER": "fake",  # the real model is gated and large
 }
-# Tests always use the test database and search index, whatever the shell says.
+# Tests always use the test database and fake providers, whatever the shell says.
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
-for key in ("OPENSEARCH_INDEX", "OPENSEARCH_PIPELINE", "EMBEDDING_PROVIDER", "LLM_PROVIDER"):
+for key in ("REDIS_URL", "SEARCH_PROVIDER", "EMBEDDING_PROVIDER", "LLM_PROVIDER"):
     os.environ[key] = _TEST_ENV[key]
 for key, value in _TEST_ENV.items():
     os.environ.setdefault(key, value)
@@ -120,36 +118,6 @@ def clean_redis() -> Iterator[None]:
         pytest.skip(f"Redis not reachable for tests ({type(exc).__name__}); start the stack")
     yield
     client.flushdb()
-    client.close()
-
-
-@pytest.fixture
-def clean_search() -> Iterator[None]:
-    """Real OpenSearch; the test index and pipeline are removed after each test."""
-    from opensearchpy import OpenSearch
-    from opensearchpy.exceptions import ConnectionError as SearchConnectionError
-
-    from app.search.setup import physical_index
-
-    client = OpenSearch(hosts=[os.environ["OPENSEARCH_URL"]], timeout=10)
-    try:
-        client.info()
-    except SearchConnectionError:
-        pytest.skip("OpenSearch not reachable for tests; start the stack")
-
-    def drop() -> None:
-        alias = os.environ["OPENSEARCH_INDEX"]
-        for index in (physical_index(alias), physical_index(f"{alias}_topics")):
-            client.indices.delete(index=index, ignore_unavailable=True)
-        client.transport.perform_request(
-            "DELETE",
-            f"/_search/pipeline/{os.environ['OPENSEARCH_PIPELINE']}",
-            params={"ignore": 404},
-        )
-
-    drop()
-    yield
-    drop()
     client.close()
 
 
@@ -212,7 +180,6 @@ def redactor() -> "DocumentRedactor":
 def client(
     clean_db: None,
     clean_redis: None,
-    clean_search: None,
     fake_oidc: "FakeOidcProvider",
     job_queue: FakeJobQueue,
     fake_llm: "FakeLLM",
