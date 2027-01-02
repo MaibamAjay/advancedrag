@@ -58,7 +58,7 @@ class SearchStore(Protocol):
         ...
 
     async def fetch(self, namespace: str, where: Filter, fields: Sequence[str]) -> list[Hit]:
-        """Every matching row, ordered by position."""
+        """The matching rows, ordered by position. For a few rows: at most 1,000."""
         ...
 
     async def delete_document(self, document_id: uuid.UUID, owner_id: uuid.UUID) -> None: ...
@@ -73,7 +73,11 @@ class SearchWriter(Protocol):
         Adds `document_id` and `position` (the row's place in the list) to each row.
         """
 
-    def fetch(self, namespace: str, where: Filter, fields: Sequence[str]) -> list[Hit]: ...
+    def fetch_rows(
+        self, namespace: str, document_id: uuid.UUID, count: int, fields: Sequence[str]
+    ) -> list[Hit]:
+        """The document's first `count` rows, in order. Rows that do not exist are left out."""
+        ...
 
     def delete(self, namespace: str, document_id: uuid.UUID) -> None: ...
 

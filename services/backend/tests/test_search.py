@@ -29,7 +29,6 @@ from app.search.base import (
     Rrf,
     SearchWriter,
     all_of,
-    document_filter,
     owner_filter,
     to_sparse_values,
 )
@@ -91,7 +90,7 @@ def chunk_rows(owner: uuid.UUID, texts: list[str]) -> list[dict]:
 
 def eventually_empty(writer: SearchWriter, namespace: str, document_id: uuid.UUID) -> bool:
     for _ in range(60):
-        if not writer.fetch(namespace, document_filter(document_id), ()):
+        if not writer.fetch_rows(namespace, document_id, 10, ()):
             return True
         time.sleep(1)
     return False
@@ -119,7 +118,7 @@ def test_index_contract(settings: CommonSettings) -> None:
     writer.replace(CHUNKS, doc_a, chunk_rows(owner_a, TEXTS))
     writer.replace(CHUNKS, doc_a2, chunk_rows(owner_a, [TEXTS[2]]))
     writer.replace(CHUNKS, doc_b, chunk_rows(owner_b, TEXTS))  # the same text, another user
-    stored = writer.fetch(CHUNKS, document_filter(doc_a), ["text"])
+    stored = writer.fetch_rows(CHUNKS, doc_a, 10, ["text"])
     assert [h.fields["text"] for h in stored] == TEXTS
     assert [h.id for h in stored] == [f"{doc_a}:{i}" for i in range(3)]
 
@@ -162,8 +161,8 @@ def test_index_contract(settings: CommonSettings) -> None:
 
     asyncio.run(check())
     assert eventually_empty(writer, CHUNKS, doc_a) and eventually_empty(writer, TOPICS, doc_a)
-    assert len(writer.fetch(CHUNKS, document_filter(doc_a2), ())) == 1
-    assert len(writer.fetch(CHUNKS, document_filter(doc_b), ())) == 3
+    assert len(writer.fetch_rows(CHUNKS, doc_a2, 10, ())) == 1
+    assert len(writer.fetch_rows(CHUNKS, doc_b, 10, ())) == 3
     writer.close()
 
 
@@ -277,7 +276,8 @@ def test_replace_upserts_then_removes_the_rest_and_waits(
     assert delete["filter"] == {
         "$and": [{"document_id": {"$eq": str(doc)}}, {"position": {"$gte": 2}}]
     }
-    assert len(fetches) == 2  # the first one did not show every row yet
+    # By id, because a fetch by filter lags. The first one did not show every row yet.
+    assert [f["ids"] for f in fetches] == [[f"{doc}:0", f"{doc}:1"]] * 2
 
 
 def test_rejected_upsert_raises(server: Server, pinecone_settings: CommonSettings) -> None:

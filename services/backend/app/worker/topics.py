@@ -29,7 +29,7 @@ from app.rag.topics import (
     write_profile,
     write_questions,
 )
-from app.search.base import CHUNKS, TOPICS, document_filter
+from app.search.base import CHUNKS, TOPICS
 from app.worker.ingest import Resources
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ class TopicsUnavailable(Exception):
 
 
 def _load_topics(r: Resources, document_id: uuid.UUID, chunk_count: int | None) -> list[Topic]:
-    hits = r.search.fetch(CHUNKS, document_filter(document_id), ["headings", "text"])
+    hits = r.search.fetch_rows(CHUNKS, document_id, chunk_count or 0, ["headings", "text"])
     if len(hits) != chunk_count:  # Pinecone is eventually consistent: try again later
         raise TopicError(f"{len(hits)} of {chunk_count} chunks can be read")
     chunks = [(tuple(h.fields.get("headings") or ()), h.fields["text"]) for h in hits]

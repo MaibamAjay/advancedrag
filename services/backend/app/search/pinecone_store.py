@@ -25,7 +25,6 @@ from pinecone import (
     ServiceError,
     SparseVectorQuery,
 )
-from pinecone.models.documents.responses import FetchDocumentsResponse
 
 from app.config import CommonSettings
 from app.search.base import (
@@ -42,6 +41,7 @@ from app.search.base import (
     document_filter,
     numbered,
     owner_filter,
+    row_id,
     to_sparse_values,
 )
 
@@ -50,9 +50,10 @@ logger = logging.getLogger(__name__)
 TIMEOUT_S = 10.0
 RETRIES = RetryConfig(max_retries=2, max_wait=5.0)
 UPSERT_BATCH = 50  # about 25 KB a chunk; the SDK halves a batch over Pinecone's 2 MB
-FETCH_PAGE = 200
+FETCH_PAGE = 100  # ids a request
+FETCH_LIMIT = 1000  # rows PineconeStore.fetch returns at most
 VISIBLE_TIMEOUT_S = 120.0
-VISIBLE_POLL_S = 2.0
+VISIBLE_POLL_S = 1.0
 READY_CACHE_S = 60.0  # the health check runs every 10 s: do not call Pinecone each time
 
 # Worth another try later; anything else (a wrong key, a full index) is not.
@@ -91,18 +92,6 @@ def _search_args(
     return args
 
 
-def _fetch_args(where: Filter, fields: Sequence[str], token: str | None) -> dict[str, Any]:
-    # An empty list would return every field, vectors included.
-    names = list({*fields, "position"})
-    args = {"filter": where, "include_fields": names, "limit": FETCH_PAGE}
-    return args | ({"pagination_token": token} if token else {})
-
-
-def _page(response: FetchDocumentsResponse) -> tuple[list[Hit], str | None]:
-    hits = [Hit(id_, 0.0, doc.to_dict()) for id_, doc in response.documents.items()]
-    return hits, response.pagination.next if response.pagination else None
-
-
 def _by_position(hits: list[Hit]) -> list[Hit]:
     return sorted(hits, key=lambda h: h.fields["position"])
 
@@ -113,6 +102,7 @@ class PineconeStore:
     def __init__(self, settings: CommonSettings, host: str = "") -> None:
         self.name = settings.pinecone_index
         self.host = host
+        self.dense_dim = settings.dense_dim
         self.client = AsyncPinecone(
             api_key=_api_key(settings), timeout=TIMEOUT_S, retry_config=RETRIES
         )
@@ -149,19 +139,12 @@ class PineconeStore:
         return [Hit(m.id, float(m.score or 0.0), m.to_dict()) for m in response.matches]
 
     async def fetch(self, namespace: str, where: Filter, fields: Sequence[str]) -> list[Hit]:
-        hits: list[Hit] = []
-        token: str | None = None
-        while True:
-            try:
-                response = await self.index.documents.fetch(
-                    namespace=namespace, **_fetch_args(where, fields, token)
-                )
-            except NotFoundError:
-                return []
-            page, token = _page(response)
-            hits += page
-            if not token:
-                return _by_position(hits)
+        # A search, in no useful order, because Pinecone's own fetch by filter shows new rows
+        # only after about a minute.
+        any_vector = [1.0] + [0.0] * (self.dense_dim - 1)
+        names = list({*fields, "position"})
+        hits = await self.search(namespace, [any_vector], where, FETCH_LIMIT, names)
+        return _by_position(hits)
 
     async def delete_document(self, document_id: uuid.UUID, owner_id: uuid.UUID) -> None:
         async def delete(namespace: str) -> None:
@@ -208,25 +191,27 @@ class PineconeWriter:
 
     def _wait_until_visible(self, namespace: str, document_id: uuid.UUID, count: int) -> None:
         deadline = time.monotonic() + VISIBLE_TIMEOUT_S
-        while (found := len(self.fetch(namespace, document_filter(document_id), ()))) != count:
+        while (found := len(self.fetch_rows(namespace, document_id, count, ()))) != count:
             if time.monotonic() > deadline:
                 raise TimeoutError(f"Pinecone shows {found} of {count} rows of {document_id}")
             time.sleep(VISIBLE_POLL_S)
 
-    def fetch(self, namespace: str, where: Filter, fields: Sequence[str]) -> list[Hit]:
+    def fetch_rows(
+        self, namespace: str, document_id: uuid.UUID, count: int, fields: Sequence[str]
+    ) -> list[Hit]:
+        # By id: a fetch by filter shows new rows only after about a minute.
+        ids = [row_id(document_id, i) for i in range(count)]
+        names = list({*fields, "position"})  # an empty list would return the vectors too
         hits: list[Hit] = []
-        token: str | None = None
-        while True:
+        for start in range(0, count, FETCH_PAGE):
             try:
                 response = self.index.documents.fetch(
-                    namespace=namespace, **_fetch_args(where, fields, token)
+                    namespace=namespace, ids=ids[start : start + FETCH_PAGE], include_fields=names
                 )
             except NotFoundError:
                 return []
-            page, token = _page(response)
-            hits += page
-            if not token:
-                return _by_position(hits)
+            hits += [Hit(id_, 0.0, doc.to_dict()) for id_, doc in response.documents.items()]
+        return _by_position(hits)
 
     def delete(self, namespace: str, document_id: uuid.UUID) -> None:
         with contextlib.suppress(NotFoundError):

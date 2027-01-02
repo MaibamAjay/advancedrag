@@ -78,6 +78,11 @@ class FakeWriter:
         rows = sorted(self._rows(namespace, where), key=lambda row: row["position"])
         return [Hit(row["_id"], 0.0, row) for row in rows]
 
+    def fetch_rows(
+        self, namespace: str, document_id: uuid.UUID, count: int, fields: Sequence[str]
+    ) -> list[Hit]:
+        return self.fetch(namespace, document_filter(document_id))[:count]
+
     def delete(self, namespace: str, document_id: uuid.UUID) -> None:
         self._delete(namespace, document_filter(document_id))
 

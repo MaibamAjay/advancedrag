@@ -174,7 +174,7 @@ Dev URLs:
 
 ## Gotchas found so far
 
-- **Pinecone is eventually consistent:** rows appear some seconds after a write. `PineconeWriter.replace` waits for them; deletes are not waited for. Numbers come back as floats, and nulls cannot be stored.
+- **Pinecone is eventually consistent:** searches and fetches by id show a write after about a second, but a **fetch by filter only after about a minute** (measured 2027-01-02), so never use `documents.fetch(filter=...)`. `PineconeWriter.replace` waits for its rows by id; deletes are not waited for. Numbers come back as floats, and nulls cannot be stored.
 - **Dev bind mounts, no rebuilds:** the override mounts all of `services/backend` and `services/frontend`. Code and config edits reload by themselves. After changing dependencies (`uv add`, `npm install <pkg>`), only restart: `docker compose restart backend worker` or `docker compose restart frontend` (they `uv sync` / `npm install` at start). Rebuild images only when a Dockerfile changes. The venv is `/opt/venv` in the image, not `/app/.venv`. After editing `deploy/nginx.conf`: `docker compose exec proxy nginx -s reload`.
 - **Local `uv add` / `uv remove` drop the `ingest` extra** from the host `.venv` (Docling disappears and chunking/ingest tests fail). Run `uv sync --extra ingest` afterwards.
 - **Git Bash path rewriting:** `docker compose exec ... /app/...` paths get turned into `C:/Program Files/Git/app/...`; prefix the command with `MSYS_NO_PATHCONV=1`.
