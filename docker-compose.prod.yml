@@ -1,10 +1,12 @@
 # Production only: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build
-# Images come from GHCR, tagged with the commit SHA. Set APP_ENV=production in .env.
+# Images come from GHCR. TAG = a commit SHA on main, or empty for the newest complete build
+# (`latest`, moved by .github/workflows/release.yml); run `pull` first, or Docker keeps the old one.
+# Set APP_ENV=production in .env.
 services:
   proxy:    {ports: !override ["80:80"], restart: unless-stopped}
-  frontend: {image: "ghcr.io/${GH_OWNER}/rag-frontend:${TAG}", restart: unless-stopped}
+  frontend: {image: "ghcr.io/${GH_OWNER}/rag-frontend:${TAG:-latest}", restart: unless-stopped}
   backend:
-    image: "ghcr.io/${GH_OWNER}/rag-api:${TAG}"
+    image: "ghcr.io/${GH_OWNER}/rag-api:${TAG:-latest}"
     # One server process (async: serves many requests at once); it loads both encoders.
     # More processes = one more copy of the encoders each (about 0.6 GiB).
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers
@@ -12,14 +14,14 @@ services:
     deploy:
       resources: {limits: {memory: 4G}}
   worker:
-    image: "ghcr.io/${GH_OWNER}/rag-worker:${TAG}"
+    image: "ghcr.io/${GH_OWNER}/rag-worker:${TAG:-latest}"
     restart: unless-stopped
     deploy:
       # One container, one document at a time (--concurrency=1). Scale with replicas.
       replicas: 1
       resources: {limits: {cpus: "2", memory: 8G}}   # Docling + encoders
   evaluator:
-    image: "ghcr.io/${GH_OWNER}/rag-evaluator:${TAG}"
+    image: "ghcr.io/${GH_OWNER}/rag-evaluator:${TAG:-latest}"
     restart: unless-stopped
     deploy:
       resources: {limits: {memory: 1G}}

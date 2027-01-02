@@ -115,7 +115,7 @@ cd services/backend && uv run pre-commit install              # once per clone: 
 uv run --project services/backend --frozen --only-group secrets betterleaks git . --config=.betterleaks.toml --redact   # whole history, as in CI
 ```
 
-CI (`.github/workflows/`): `backend.yml`, `frontend.yml`, `e2e.yml` (PRs; base Compose + `.github/ci/docker-compose.e2e.yml`, fake providers, Docling models cached in `.ci-models/`), `slow-tests.yml` (weekly), `secrets.yml` (Betterleaks over the whole history, every PR and push to `main`). Images go to `ghcr.io/<owner lowercase>/rag-*:<sha>` on `main` only; every push to `main` builds all four, because production uses one `TAG`. Remote: https://github.com/MaibamAjay/advancedrag (public).
+CI (`.github/workflows/`): `backend.yml`, `frontend.yml`, `e2e.yml` (PRs; base Compose + `.github/ci/docker-compose.e2e.yml`, fake providers, Docling models cached in `.ci-models/`), `slow-tests.yml` (weekly), `secrets.yml` (Betterleaks over the whole history, every PR and push to `main`). `release.yml` moves `latest` on all four images once each exists for the newest `main` commit; production uses it when `TAG` is empty. Images go to `ghcr.io/<owner lowercase>/rag-*:<sha>` on `main` only; every push to `main` builds all four, because production uses one `TAG`. Remote: https://github.com/MaibamAjay/advancedrag (public).
 
 - Branches: `develop` (daily work) → `staging` (deployment test, `docker-compose.staging.yml` + `.env.staging`, port 8081, project `advancedrag-staging`) → `main` (publishes images). Pushes to all three run every check except `e2e` (PRs only).
 - Search index: `make search-init` (`docker compose run --rm backend python -m app.search.setup`); the backend also does it at startup.
@@ -165,7 +165,7 @@ Dev URLs:
 
 **Commits and pinning**
 - Never commit `.env`, keys, model weights or uploads.
-- Pin versions: exact versions in lockfiles, image tags never `latest`.
+- Pin versions: exact versions in lockfiles, image tags never `latest`. One exception (owner's decision, 2027-01-02): our own images in production when `TAG` is empty.
 
 **Before calling a milestone done**
 - Run the tests and ruff.
