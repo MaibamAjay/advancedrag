@@ -253,7 +253,7 @@ next to each one.
 | `docker-compose.yml` | Always | All seven services, volumes, health checks, the environment each service gets. Only the proxy publishes a port (8080). |
 | `docker-compose.override.yml` | Automatically by `docker compose up` (development) | Bind mounts and hot reload, dependency sync at start, and localhost-only ports for the backend (8000), Postgres (5433) and Redis (6379). |
 | `docker-compose.staging.yml` | Only with `-f` (staging) | The production setup with smaller memory limits, on port 8081 (`STAGING_PORT`), as its own Compose project with its own volumes. |
-| `docker-compose.prod.yml` | Only with `-f` (production) | Images from GHCR tagged with a commit SHA, restart policies, resource limits, the proxy on port 80, and production sizing: 1 API process and 1 worker container. |
+| `docker-compose.prod.yml` | Only with `-f` (production) | Images from GHCR tagged with a commit SHA, restart policies, resource limits, Caddy for HTTPS on ports 80 and 443, and production sizing: 1 API process and 1 worker container. |
 
 ```sh
 docker compose up -d                                                         # development
@@ -415,13 +415,13 @@ Production runs the same images that CI built and pushed to GHCR.
 1. **Prepare a server.** Install Docker and Compose 2.24+. Give it at least
    12 GB of memory; the production file allows the backend 4 GB and the worker 8 GB.
 2. **Copy the files** the stack needs: `docker-compose.yml`, `docker-compose.prod.yml`,
-   `deploy/nginx.conf`, and a production `.env`.
+   `deploy/nginx.conf`, `deploy/Caddyfile`, and a production `.env`.
 3. **Log in to GHCR** if the packages are private:
    `echo $TOKEN | docker login ghcr.io -u <user> --password-stdin`, using a token with
    `read:packages`.
 4. **Write the production `.env`.** Start from `.env.example` and set:
    - `APP_ENV=production` (Secure cookies, no API docs)
-   - `PUBLIC_BASE_URL=https://your.domain`
+   - `SITE_DOMAIN=your.domain` and `PUBLIC_BASE_URL=https://your.domain`
    - new, strong `POSTGRES_PASSWORD` and `JWT_SECRET`
    - your LLM key, `PINECONE_API_KEY`, and a `PINECONE_INDEX` that no other environment uses
    - `GH_OWNER` (your GitHub user or organization, lowercase), and `TAG`: empty for the
@@ -433,12 +433,12 @@ Production runs the same images that CI built and pushed to GHCR.
    $P run --rm backend alembic upgrade head
    $P up -d --no-build
    ```
-   Only port 80 is published. The backend creates the search index on first start and
+   Only Caddy's ports, 80 and 443, are published. The backend creates the search index on first start and
    downloads the models into `model-cache`. Watch `/api/health` until it reports `ok`.
-6. **Put HTTPS in front.** The proxy speaks plain HTTP on port 80. Terminate TLS in front of
-   it, with a cloud load balancer or a reverse proxy such as Caddy or Traefik, and
-   forward to port 80. Production cookies are `Secure`, so sign-in only works over HTTPS.
-   Add rate limiting at this edge as well.
+6. **HTTPS:** point the domain to the server and open ports 80 and 443 before step 5. Caddy then
+   gets the certificate, renews it, and redirects HTTP to HTTPS. Look for `certificate obtained
+   successfully` in `$P logs caddy`. Production cookies are `Secure`, so sign-in only works over
+   HTTPS. Keep the `caddy-data` volume: it holds the certificate, and new ones are rate limited.
 7. **SSO:** register `https://your.domain/api/auth/oauth/{google,microsoft}/callback` with
    each provider. For Google, publish the app (Audience) so any user can sign in.
 8. **Update** to a new version: with an empty `TAG`, repeat step 5 (`$P pull` fetches the new
@@ -482,6 +482,7 @@ services/backend/      FastAPI API and Celery worker (one uv project, one Docker
 services/frontend/     React + TypeScript + Vite (Vitest tests next to the code)
 services/evaluator/    Offline evaluation worker (DeepEval; its own uv project and Dockerfile)
 deploy/nginx.conf      The proxy
+deploy/Caddyfile       HTTPS in production
 eval/                  Sample data, evaluation and end-to-end scripts
 .github/               CI workflows and the CI Compose override
 docs/                  Specification and decisions
