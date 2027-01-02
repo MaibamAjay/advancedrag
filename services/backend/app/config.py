@@ -26,11 +26,13 @@ class CommonSettings(DatabaseSettings):
 
     # Infrastructure
     redis_url: str
-    opensearch_url: str = "http://opensearch:9200"
-    opensearch_index: str = "chunks"
-    opensearch_pipeline: str = "hybrid-rrf"
-    opensearch_user: str | None = None
-    opensearch_password: SecretStr | None = None
+
+    # Search index (app/search). Each environment needs its own PINECONE_INDEX.
+    search_provider: Literal["pinecone", "fake"] = "pinecone"
+    pinecone_api_key: SecretStr | None = None
+    pinecone_index: str = "advancedrag"
+    pinecone_cloud: str = "aws"
+    pinecone_region: str = "us-east-1"  # the only region of Pinecone's free plan
 
     # Runtime
     app_env: Literal["development", "production"] = "development"
@@ -56,20 +58,22 @@ class CommonSettings(DatabaseSettings):
     llm_user_tpm: int = Field(default=100_000, gt=0)
     llm_user_rph: int = Field(default=20, gt=0)
 
-    # Hybrid search pipeline (RRF rank constant)
+    # Hybrid search (RRF rank constant)
     rrf_k: int = Field(default=60, gt=0)
 
     # Personal data in questions (API) and documents (worker)
     pii_min_score: float = Field(default=0.4, ge=0, le=1)  # Presidio confidence
 
     @property
-    def topics_index(self) -> str:
-        """Alias of the sample questions' index (topical guardrail)."""
-        return f"{self.opensearch_index}_topics"
-
-    @property
     def is_production(self) -> bool:
         return self.app_env == "production"
+
+    @model_validator(mode="after")
+    def _pinecone_key_required(self) -> "CommonSettings":
+        key = self.pinecone_api_key
+        if self.search_provider == "pinecone" and not (key and key.get_secret_value()):
+            raise ValueError("PINECONE_API_KEY is required when SEARCH_PROVIDER=pinecone")
+        return self
 
 
 class ApiSettings(CommonSettings):

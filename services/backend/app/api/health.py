@@ -21,8 +21,7 @@ CheckResult = Literal["ok", "error"]
 class HealthChecks(BaseModel):
     db: CheckResult
     redis: CheckResult
-    opensearch: CheckResult
-    search_index: CheckResult  # chunk index alias and RRF pipeline exist
+    search: CheckResult  # the Pinecone index answers
     models: CheckResult  # both embedding models loaded
     guardrails: CheckResult  # gibberish, PII and prompt injection models loaded
 

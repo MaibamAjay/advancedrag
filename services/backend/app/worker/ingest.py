@@ -1,7 +1,7 @@
 """The ingestion pipeline (sync, worker only).
 
 load file -> Docling convert -> remove secrets and critical PII -> structural chunks
--> split to fit -> embed (dense + sparse) -> replace the document's chunks in OpenSearch
+-> split to fit -> embed (dense + sparse) -> replace the document's chunks in the index
 -> mark ready.
 """
 
@@ -12,7 +12,6 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from opensearchpy import OpenSearch, helpers
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import WorkerSettings
@@ -21,6 +20,7 @@ from app.rag.chunking import Chunk, TokenCounter, context_text, split_to_fit, st
 from app.rag.embeddings import Encoders
 from app.rag.parsing import ParseError, convert
 from app.rag.redaction import DocumentRedactor
+from app.search.base import CHUNKS, SearchWriter
 from app.storage.base import Storage
 
 if TYPE_CHECKING:
@@ -37,7 +37,7 @@ class Resources:
 
     settings: WorkerSettings
     sessions: sessionmaker[Session]
-    search: OpenSearch
+    search: SearchWriter
     storage: Storage
     converter: "DocumentConverter"
     tokenizer: TokenCounter
@@ -65,14 +65,6 @@ def chunk_document(doc: Any, settings: WorkerSettings, tokenizer: TokenCounter) 
             chunk, settings.chunk_max_tokens, tokenizer, settings.chunk_overlap_tokens
         )
     ]
-
-
-def delete_chunks(search: OpenSearch, index: str, document_id: uuid.UUID) -> None:
-    search.delete_by_query(
-        index=index,
-        body={"query": {"term": {"document_id": str(document_id)}}},
-        params={"refresh": "true", "conflicts": "proceed"},
-    )
 
 
 def set_status(
@@ -122,32 +114,21 @@ def ingest(document_id: uuid.UUID, r: Resources) -> IngestResult | None:
     dense = [v for b in _batches(texts, batch) for v in r.encoders.dense.encode_documents(b)]
     sparse = [w for b in _batches(texts, batch) for w in r.encoders.sparse.encode_documents(b)]
 
-    index = r.settings.opensearch_index
-    actions = [
+    rows = [
         {
-            "_op_type": "index",
-            "_index": index,
-            "_id": f"{document_id}:{i}",
-            "_source": {
-                "document_id": str(document_id),
-                "owner_id": str(owner_id),
-                "filename": filename,
-                "chunk_index": i,
-                "page_from": chunk.page_from,
-                "page_to": chunk.page_to,
-                "token_count": r.tokenizer.count(text) + r.tokenizer.special_tokens,
-                "headings": list(chunk.headings),
-                "text": chunk.text,
-                "context_text": text,
-                "dense_embedding": dense[i],
-                "sparse_embedding": sparse[i],
-            },
+            "owner_id": str(owner_id),
+            "filename": filename,
+            "page_from": chunk.page_from,
+            "page_to": chunk.page_to,
+            "token_count": r.tokenizer.count(text) + r.tokenizer.special_tokens,
+            "headings": list(chunk.headings),
+            "text": chunk.text,
+            "dense_embedding": dense[i],
+            "sparse_embedding": sparse[i],
         }
         for i, (chunk, text) in enumerate(zip(chunks, texts, strict=True))
     ]
-    # Replace, never append: a retried job cannot duplicate chunks.
-    delete_chunks(r.search, index, document_id)
-    helpers.bulk(r.search, actions, refresh="wait_for", chunk_size=200)
+    r.search.replace(CHUNKS, document_id, rows)
 
     if not set_status(
         r.sessions,
@@ -159,7 +140,7 @@ def ingest(document_id: uuid.UUID, r: Resources) -> IngestResult | None:
         topic_status="pending",  # written next, by the generate_topics task
     ):
         # Deleted while processing: do not leave orphan chunks behind.
-        delete_chunks(r.search, index, document_id)
+        r.search.delete(CHUNKS, document_id)
         return None
 
     result = IngestResult(len(chunks), page_count, round(time.perf_counter() - started, 2))

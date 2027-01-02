@@ -49,7 +49,7 @@ def to_token_weights(
     special_tokens: frozenset[str] = DEFAULT_SPECIAL_TOKENS,
     top_k: int = 0,
 ) -> TokenWeights:
-    """Token -> weight map for `rank_features` / `neural_sparse`.
+    """Token -> weight map.
 
     Drops special tokens and non-positive weights; with top_k > 0 keeps only the
     top_k heaviest tokens.

@@ -1,4 +1,4 @@
-"""Hybrid query building, prompt building and citation mapping (no services needed)."""
+"""Prompt building and citation mapping (no services needed)."""
 
 import uuid
 
@@ -9,9 +9,8 @@ from app.rag.generation import (
     cited_numbers,
     pages_label,
 )
-from app.rag.retrieval import RetrievedChunk, build_hybrid_query, map_hits
-
-OWNER = uuid.UUID("11111111-1111-1111-1111-111111111111")
+from app.rag.retrieval import RetrievedChunk, to_chunk
+from app.search.base import Hit
 
 
 def chunk(n: int, **kw) -> RetrievedChunk:
@@ -29,66 +28,12 @@ def chunk(n: int, **kw) -> RetrievedChunk:
     return RetrievedChunk(**(base | kw))
 
 
-def test_both_subqueries_carry_the_owner_filter() -> None:
-    body = build_hybrid_query([0.1, 0.2], {"refund": 1.2}, OWNER, size=6, candidates=30)
-    dense, sparse = body["query"]["hybrid"]["queries"]
-    owner = {"term": {"owner_id": str(OWNER)}}
-    assert dense["knn"]["dense_embedding"]["filter"] == owner
-    assert dense["knn"]["dense_embedding"]["k"] == 30
-    assert sparse["bool"]["filter"] == [owner]
-    assert sparse["bool"]["must"][0]["neural_sparse"]["sparse_embedding"]["query_tokens"] == {
-        "refund": 1.2
-    }
-    assert body["size"] == 6
-    assert body["query"]["hybrid"]["pagination_depth"] == 30
-    assert set(body["_source"]["excludes"]) >= {"dense_embedding", "sparse_embedding"}
-
-
-def test_empty_sparse_tokens_match_nothing_but_keep_the_filter() -> None:
-    body = build_hybrid_query([0.1], {}, OWNER, size=6, candidates=30)
-    sparse = body["query"]["hybrid"]["queries"][1]
-    assert sparse["bool"]["must"] == [{"match_none": {}}]
-    assert sparse["bool"]["filter"] == [{"term": {"owner_id": str(OWNER)}}]
-
-
-def test_document_scope_keeps_the_owner_filter() -> None:
-    doc = uuid.uuid4()
-    body = build_hybrid_query([0.1], {"refund": 1.0}, OWNER, size=6, candidates=30, document_id=doc)
-    dense, sparse = body["query"]["hybrid"]["queries"]
-    scoped = {
-        "bool": {
-            "filter": [
-                {"term": {"owner_id": str(OWNER)}},
-                {"term": {"document_id": str(doc)}},
-            ]
-        }
-    }
-    assert dense["knn"]["dense_embedding"]["filter"] == scoped
-    assert sparse["bool"]["filter"] == [scoped]
-
-
-def test_map_hits() -> None:
-    response = {
-        "hits": {
-            "hits": [
-                {
-                    "_id": "d:0",
-                    "_score": 0.03,
-                    "_source": {
-                        "document_id": "d",
-                        "filename": "a.pdf",
-                        "chunk_index": 0,
-                        "page_from": None,
-                        "page_to": None,
-                        "headings": ["H"],
-                        "text": "t",
-                    },
-                }
-            ]
-        }
-    }
-    (hit,) = map_hits(response)
-    assert hit.chunk_id == "d:0" and hit.headings == ("H",) and hit.page_from is None
+def test_chunk_from_a_hit_with_missing_fields_and_float_numbers() -> None:
+    """As Pinecone returns it: no nulls, and every number a float."""
+    fields = {"document_id": "d", "filename": "a.pdf", "position": 3.0, "page_to": 2.0, "text": "t"}
+    chunk = to_chunk(Hit("d:3", 0.03, fields))
+    assert (chunk.chunk_index, chunk.page_from, chunk.page_to) == (3, None, 2)
+    assert str(chunk.page_to) == "2" and chunk.headings == ()
 
 
 def test_prompt_numbers_sources_with_filename_headings_and_pages() -> None:

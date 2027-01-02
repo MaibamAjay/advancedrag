@@ -25,6 +25,7 @@ from app.rag.topics import (
     write_profile,
     write_questions,
 )
+from app.search.base import TOPICS, document_filter
 from app.worker.ingest import Resources, ingest
 from app.worker.topics import index_topics
 from tests.test_ingest import MARKDOWN, add_document, resources, row  # noqa: F401 - fixture
@@ -135,11 +136,7 @@ def test_topic_score(
 
 
 def stored(r: Resources, document_id: uuid.UUID) -> list[dict]:
-    hits = r.search.search(
-        index=r.settings.topics_index,
-        body={"size": 100, "query": {"term": {"document_id": str(document_id)}}},
-    )["hits"]["hits"]
-    return [h["_source"] for h in hits]
+    return [h.fields for h in r.search.fetch(TOPICS, document_filter(document_id), ())]
 
 
 def test_examples_and_overview_are_indexed_once(resources: Resources) -> None:  # noqa: F811

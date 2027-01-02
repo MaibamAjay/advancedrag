@@ -5,8 +5,6 @@ import uuid
 
 from billiard.exceptions import SoftTimeLimitExceeded
 from celery import Task
-from opensearchpy.exceptions import ConnectionError as SearchConnectionError
-from opensearchpy.exceptions import ConnectionTimeout
 from sqlalchemy.exc import OperationalError
 
 from app.clients.llm import LLMError
@@ -14,6 +12,7 @@ from app.clients.usage import UsageLimitError
 from app.logs import request_id_var
 from app.rag.parsing import ParseError
 from app.rag.topics import TopicError
+from app.search.pinecone_store import TRANSIENT_ERRORS as SEARCH_ERRORS
 from app.worker.celery_app import celery_app
 from app.worker.ingest import mark_failed
 from app.worker.queue import INGEST_TASK
@@ -24,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 3
 # Infrastructure hiccups worth retrying; anything else fails the document at once.
-TRANSIENT_ERRORS = (SearchConnectionError, ConnectionTimeout, OperationalError, OSError)
+TRANSIENT_ERRORS = (*SEARCH_ERRORS, OperationalError, OSError)
 
 
 def _backoff_seconds(retries: int) -> int:

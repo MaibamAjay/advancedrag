@@ -11,6 +11,8 @@ name: advancedrag-staging
 # As in production: Secure cookies (sign-in needs HTTPS, or localhost) and no API docs.
 x-staging-env: &staging-env
   APP_ENV: production
+  # Never the index of another environment.
+  PINECONE_INDEX: ${PINECONE_INDEX:-advancedrag-staging}
 
 services:
   proxy:    {ports: !override ["${STAGING_PORT:-8081}:80"], restart: unless-stopped}
@@ -37,10 +39,5 @@ services:
     restart: unless-stopped
     deploy:
       resources: {limits: {memory: 1G}}
-  opensearch:
-    # Heap: OPENSEARCH_JAVA_OPTS (1 GB by default; production uses 4 GB).
-    restart: unless-stopped
-    deploy:
-      resources: {limits: {memory: 3G}}
   db:       {restart: unless-stopped}
   redis:    {restart: unless-stopped}

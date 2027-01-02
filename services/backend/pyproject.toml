@@ -17,7 +17,7 @@ dependencies = [
     "httpx2>=2.18.1",
     "itsdangerous>=2.2.0",
     "openai>=3.73.0",
-    "opensearch-py[async]>=3.2.0",
+    "pinecone>=11.1.0",
     "presidio-analyzer>=2.2.366",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
@@ -84,9 +84,8 @@ ignore = ["S101"]  # assert is fine in tests
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-markers = ["slow: real Docling models and tokenizer; downloads on first run (run with -m slow)"]
-addopts = "-m 'not slow'"
-filterwarnings = [
-  # opensearch-py's aiohttp connection passes an option that Python 3.12.7+ no longer needs.
-  "ignore:enable_cleanup_closed ignored:DeprecationWarning",
+markers = [
+  "slow: real Docling models and tokenizer; downloads on first run (run with -m slow)",
+  "pinecone: a temporary index in the Pinecone account of PINECONE_API_KEY (run with -m pinecone)",
 ]
+addopts = "-m 'not slow and not pinecone'"

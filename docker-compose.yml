@@ -5,9 +5,12 @@
 x-app-env: &app-env
   DATABASE_URL: postgresql+psycopg://rag:${POSTGRES_PASSWORD:?set in .env}@db:5432/rag
   REDIS_URL: redis://redis:6379/0
-  OPENSEARCH_URL: http://opensearch:9200
-  OPENSEARCH_INDEX: chunks
-  OPENSEARCH_PIPELINE: hybrid-rrf
+  # The search index, in Pinecone's cloud. The backend and worker refuse to start without a key.
+  SEARCH_PROVIDER: ${SEARCH_PROVIDER:-pinecone}
+  PINECONE_API_KEY: ${PINECONE_API_KEY:-}
+  PINECONE_INDEX: ${PINECONE_INDEX:-advancedrag}
+  PINECONE_CLOUD: ${PINECONE_CLOUD:-aws}
+  PINECONE_REGION: ${PINECONE_REGION:-us-east-1}
   APP_ENV: ${APP_ENV:-development}
   LOG_LEVEL: ${LOG_LEVEL:-info}
   STORAGE_DIR: /data/uploads
@@ -38,7 +41,6 @@ x-app-volumes: &app-volumes
 x-app-deps: &app-deps
   db: {condition: service_healthy}
   redis: {condition: service_healthy}
-  opensearch: {condition: service_healthy}
 
 services:
   proxy:
@@ -143,24 +145,6 @@ services:
       interval: 5s
       retries: 20
 
-  opensearch:
-    image: opensearchproject/opensearch:${OPENSEARCH_VERSION:?pin a 3.x version in .env}
-    environment:
-      discovery.type: single-node
-      bootstrap.memory_lock: "true"
-      OPENSEARCH_JAVA_OPTS: ${OPENSEARCH_JAVA_OPTS:--Xms1g -Xmx1g}
-      DISABLE_SECURITY_PLUGIN: "true"        # private network only: no host port outside dev
-      DISABLE_INSTALL_DEMO_CONFIG: "true"
-    ulimits:
-      memlock: {soft: -1, hard: -1}
-      nofile: {soft: 65536, hard: 65536}
-    volumes: ["osdata:/usr/share/opensearch/data"]
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
-      interval: 10s
-      start_period: 60s
-      retries: 30
-
   redis:
     image: redis:7
     healthcheck:
@@ -170,7 +154,6 @@ services:
 
 volumes:
   pgdata:
-  osdata:
   model-cache:
   uploads:
   eval-cache:

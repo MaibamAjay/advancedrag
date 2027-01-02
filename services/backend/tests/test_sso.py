@@ -234,7 +234,7 @@ def test_sso_only_user_cannot_use_password_login(
     assert response.status_code == 401
 
 
-def test_disabled_provider_is_404(clean_db: None, clean_redis: None, clean_search: None) -> None:
+def test_disabled_provider_is_404(clean_db: None, clean_redis: None) -> None:
     from app.main import create_app
 
     with TestClient(create_app()) as plain:  # no SSO credentials in the env

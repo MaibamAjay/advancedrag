@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from opensearchpy import OpenSearch
 from redis.asyncio import Redis
 
 from app.clients import usage
@@ -24,6 +23,7 @@ from app.clients.usage import (
 )
 from app.config import ApiSettings
 from app.evals.control import QUOTA_TZ
+from app.search.fake import FakeWriter
 from tests.test_chat_api import (  # noqa: F401
     REFUND,
     ask,
@@ -240,7 +240,7 @@ async def test_calls_are_allowed_when_redis_is_down(caplog: pytest.LogCaptureFix
 @pytest.mark.parametrize("stream", [False, True])
 def test_chat_over_the_limit_is_429(
     client: TestClient,
-    search: OpenSearch,  # noqa: F811
+    search: FakeWriter,  # noqa: F811
     fake_llm: FakeLLM,
     stream: bool,
 ) -> None:
@@ -260,7 +260,7 @@ def test_chat_over_the_limit_is_429(
 
 def test_chat_over_the_applications_limit_is_429(
     client: TestClient,
-    search: OpenSearch,  # noqa: F811
+    search: FakeWriter,  # noqa: F811
 ) -> None:
     statuses = []
     for name in ("a", "b", "c"):
@@ -272,7 +272,7 @@ def test_chat_over_the_applications_limit_is_429(
 
 def test_limit_reached_while_streaming_is_an_error_event(
     client: TestClient,
-    search: OpenSearch,  # noqa: F811
+    search: FakeWriter,  # noqa: F811
     fake_llm: FakeLLM,
 ) -> None:
     owner = sign_in(client, "a@example.org")
