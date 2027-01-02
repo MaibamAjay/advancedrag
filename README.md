@@ -370,7 +370,8 @@ Five GitHub Actions workflows live in `.github/workflows/`:
 | `slow-tests.yml` | Mondays and on demand | `pytest -m slow`: real Docling models, tokenizer, OCR |
 
 Pull requests run checks only. Images are pushed only after a merge to `main`, to
-`ghcr.io/<owner>/rag-{api,worker,frontend,evaluator}:<commit-sha>`, never `latest`. Every merge builds
+`ghcr.io/<owner>/rag-{api,worker,frontend,evaluator}:<commit-sha>`. Once all four exist for the
+newest commit, `release.yml` points their `latest` tag at it. Every merge builds
 all four, because production uses one `TAG` for all of them. Check the workflow files locally with `make lint-workflows`.
 
 ## Branches
@@ -423,8 +424,8 @@ Production runs the same images that CI built and pushed to GHCR.
    - `PUBLIC_BASE_URL=https://your.domain`
    - new, strong `POSTGRES_PASSWORD` and `JWT_SECRET`
    - your LLM key, `PINECONE_API_KEY`, and a `PINECONE_INDEX` that no other environment uses
-   - `GH_OWNER` (your GitHub user or organization, lowercase) and `TAG` (the commit SHA to
-     deploy)
+   - `GH_OWNER` (your GitHub user or organization, lowercase), and `TAG`: empty for the
+     newest images of `main` (`latest`), or the full commit SHA to deploy
 5. **Migrate, then start:**
    ```sh
    P="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
@@ -440,7 +441,9 @@ Production runs the same images that CI built and pushed to GHCR.
    Add rate limiting at this edge as well.
 7. **SSO:** register `https://your.domain/api/auth/oauth/{google,microsoft}/callback` with
    each provider. For Google, publish the app (Audience) so any user can sign in.
-8. **Update** to a new version: set `TAG` to the new commit SHA, then repeat step 5.
+8. **Update** to a new version: with an empty `TAG`, repeat step 5 (`$P pull` fetches the new
+   `latest`); otherwise set `TAG` to the new commit SHA first. To roll back, set `TAG` to an
+   older SHA; the package page on GitHub shows which SHA `latest` is.
    Migrations run before the new containers start.
 9. **Back up** the `pgdata` volume (`pg_dump`) and the `uploads` volume. The search
    index can be rebuilt from them: `python -m app.worker.reindex` in the worker. `model-cache` is downloaded again
