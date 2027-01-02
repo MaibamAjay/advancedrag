@@ -28,11 +28,12 @@ Build one milestone at a time. After each one, run its checks, commit, list what
 
 ## Architecture
 
-Only `proxy` faces the browser. Everything else is on the private Compose network, except the search index: Pinecone (cloud), one index per environment.
+Only `proxy` faces the browser (in production `caddy`, in front of it). Everything else is on the private Compose network, except the search index: Pinecone (cloud), one index per environment.
 
 | Service | Source | Port | Role |
 | --- | --- | --- | --- |
-| `proxy` | `nginx:1.30-alpine`, [deploy/nginx.conf](deploy/nginx.conf) | 8080 (dev), 80 (prod) | `/api/` → backend, `/` → frontend |
+| `proxy` | `nginx:1.30-alpine`, [deploy/nginx.conf](deploy/nginx.conf) | 8080 (dev) | `/api/` → backend, `/` → frontend |
+| `caddy` (production only) | `caddy:2.11.9`, [deploy/Caddyfile](deploy/Caddyfile) | 80, 443 | HTTPS for `SITE_DOMAIN` → `proxy` |
 | `frontend` | [services/frontend](services/frontend), targets `dev` / `prod` | 80 | React + TS + Vite (dev server in dev, static Nginx in prod) |
 | `backend` | [services/backend](services/backend), target `api` | 8000 | FastAPI: auth, query encoding, hybrid search, generation |
 | `worker` | [services/backend](services/backend), target `worker` | none | Celery: Docling parsing, chunking, embedding, indexing |
@@ -82,7 +83,7 @@ Its own uv project: `deepeval==4.3.7` in the backend lock would downgrade `huggi
 docker compose up -d --build              # dev (base + override, auto-loaded)
 docker compose ps
 docker compose logs -f backend
-docker compose -f docker-compose.yml -f docker-compose.prod.yml config   # check the prod file
+docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml config -q   # check the prod file
 docker compose run --rm backend alembic upgrade head                      # make migrate
 docker compose exec backend python -m app.admin grant you@example.org     # make someone admin (revoke, list)
 

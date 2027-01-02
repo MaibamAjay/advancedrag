@@ -3,7 +3,19 @@
 # (`latest`, moved by .github/workflows/release.yml); run `pull` first, or Docker keeps the old one.
 # Set APP_ENV=production in .env.
 services:
-  proxy:    {ports: !override ["80:80"], restart: unless-stopped}
+  # The only service with public ports: HTTPS in front of the proxy. SITE_DOMAIN must point to this
+  # server, with ports 80 and 443 open, or no certificate is issued.
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?set in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data   # certificates: keep it, new ones are rate limited
+    depends_on: [proxy]
+  proxy:    {ports: !reset [], restart: unless-stopped}
   frontend: {image: "ghcr.io/${GH_OWNER}/rag-frontend:${TAG:-latest}", restart: unless-stopped}
   backend:
     image: "ghcr.io/${GH_OWNER}/rag-api:${TAG:-latest}"
@@ -27,3 +39,6 @@ services:
       resources: {limits: {memory: 1G}}
   db:       {restart: unless-stopped}
   redis:    {restart: unless-stopped}
+
+volumes:
+  caddy-data:
