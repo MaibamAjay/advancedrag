@@ -20,6 +20,7 @@ from app.api.health import Probe
 from app.auth.oauth import build_oauth
 from app.clients.llm import LLMClient, make_llm
 from app.clients.redis import make_async_redis
+from app.clients.usage import UsageLimiter
 from app.config import ApiSettings, get_api_settings
 from app.db.engine import make_async_engine
 from app.db.session import make_sessionmaker
@@ -29,9 +30,8 @@ from app.logs import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.rag.embeddings import Encoders, load_encoders
 from app.rag.rerank import NoopReranker
-from app.rag.rewrite import LLMRewriter
-from app.search.client import make_async_client
-from app.search.setup import check_search_ready, ensure_search
+from app.search.client import open_store
+from app.search.setup import ensure_search
 from app.storage.base import LocalStorage
 from app.worker.queue import CeleryJobQueue, JobQueue
 
@@ -102,7 +102,9 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = make_async_engine(settings.database_url)
         redis = make_async_redis(settings.redis_url)
-        opensearch = make_async_client(settings)
+        # Creates the index if missing; refuses to start on a vector dimension mismatch.
+        await asyncio.to_thread(ensure_search, settings)
+        search = await open_store(settings)
 
         async def check_db() -> None:
             async with engine.connect() as conn:
@@ -110,14 +112,6 @@ def create_app(
 
         async def check_redis() -> None:
             await redis.ping()
-
-        async def check_opensearch() -> None:
-            info = await opensearch.cluster.health()
-            if info.get("status") == "red":
-                raise RuntimeError("cluster status red")
-
-        async def check_search_index() -> None:
-            await check_search_ready(opensearch, settings)
 
         async def check_models() -> None:
             if app.state.encoders is None:
@@ -130,30 +124,28 @@ def create_app(
         probes: dict[str, Probe] = {
             "db": check_db,
             "redis": check_redis,
-            "opensearch": check_opensearch,
-            "search_index": check_search_index,
+            "search": search.ready,
             "models": check_models,
             "guardrails": check_guardrails,
         }
         app.state.engine = engine
         app.state.sessionmaker = make_sessionmaker(engine)
         app.state.redis = redis
-        app.state.opensearch = opensearch
+        app.state.usage_limiter = UsageLimiter(redis, settings)
+        app.state.search = search
         app.state.storage = LocalStorage(settings.storage_dir)
         app.state.job_queue = job_queue or CeleryJobQueue(settings.redis_url)
         app.state.probes = probes
         app.state.encoders = None
         app.state.guardrails = guardrails
 
-        # Index, alias and pipeline; refuses to start on a vector dimension mismatch.
-        await ensure_search(opensearch, settings)
         model_loading = asyncio.create_task(_load_models(app, settings))
         logger.info("backend started (env=%s)", settings.app_env)
         try:
             yield
         finally:
             model_loading.cancel()
-            await opensearch.close()
+            await search.close()
             await redis.aclose()
             await engine.dispose()
 
@@ -168,7 +160,6 @@ def create_app(
     app.state.settings = settings
     app.state.oauth = build_oauth(settings, transport=oauth_transport)
     app.state.llm = llm or make_llm(settings)
-    app.state.query_rewriter = LLMRewriter(app.state.llm)
     app.state.reranker = NoopReranker()
 
     # Middleware added last runs first: RequestContext wraps everything.

@@ -1,12 +1,14 @@
-"""Upload, list, get, delete: validation, ownership, queueing (real Postgres, OpenSearch, Redis)."""
+"""Upload, list, get, delete: validation, ownership, queueing (real Postgres, Redis)."""
 
 import hashlib
 import os
+import uuid
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
+from app.search.base import CHUNKS, TOPICS, document_filter
+from app.search.fake import FakeWriter
 from tests.conftest import FakeJobQueue
 
 PASSWORD = "long enough pw"
@@ -98,21 +100,18 @@ def test_delete_removes_row_file_and_chunks(client: TestClient) -> None:
     path = storage_path(f"{user_id}/{body['id']}.txt")
     assert hashlib.sha256(path.read_bytes()).hexdigest() == hashlib.sha256(content).hexdigest()
 
-    search = client.app.state.opensearch_sync
-    index = os.environ["OPENSEARCH_INDEX"]
-    for i in range(2):
-        search.index(
-            index=index,
-            id=f"{body['id']}:{i}",
-            body={"document_id": body["id"], "owner_id": user_id, "text": "t"},
-            refresh=True,
-        )
+    search = FakeWriter(os.environ["REDIS_URL"])
+    doc, rows = uuid.UUID(body["id"]), [{"owner_id": user_id, "text": "t"}] * 2
+    for namespace in (CHUNKS, TOPICS):
+        search.replace(namespace, doc, rows)
+        assert len(search.fetch(namespace, document_filter(doc))) == 2
 
     assert client.delete(f"/api/documents/{body['id']}").status_code == 204
     assert client.get(f"/api/documents/{body['id']}").status_code == 404
     assert not path.exists()
-    count = search.count(index=index, body={"query": {"term": {"document_id": body["id"]}}})
-    assert count["count"] == 0
+    for namespace in (CHUNKS, TOPICS):
+        assert search.fetch(namespace, document_filter(doc)) == []
+    search.close()
 
 
 def test_queue_failure_marks_document_failed_and_returns_503(
@@ -130,14 +129,3 @@ def test_queue_failure_marks_document_failed_and_returns_503(
 def test_documents_require_sign_in(client: TestClient) -> None:
     assert client.get("/api/documents").status_code == 401
     assert upload(client, "a.txt", b"x").status_code == 401
-
-
-@pytest.fixture(autouse=True)
-def _sync_search(client: TestClient):
-    """A blocking OpenSearch client for assertions (the app's own client is async)."""
-    from opensearchpy import OpenSearch
-
-    search = OpenSearch(hosts=[os.environ["OPENSEARCH_URL"]], timeout=10)
-    client.app.state.opensearch_sync = search
-    yield
-    search.close()

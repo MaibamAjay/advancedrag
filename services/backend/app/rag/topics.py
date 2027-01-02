@@ -15,7 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from app.clients.llm import LLMClient
+from app.clients.llm import TextGenerator
 
 QUESTIONS_PER_TOPIC = 2
 
@@ -98,7 +98,7 @@ def parse_reply(reply: str, count: int) -> list[list[str]]:
 
 
 async def write_questions(
-    llm: LLMClient, topics: Sequence[Topic], batch_size: int
+    llm: TextGenerator, topics: Sequence[Topic], batch_size: int
 ) -> list[list[str]]:
     """Two questions per topic; several topics share one LLM call to save quota."""
     questions: list[list[str]] = []
@@ -178,7 +178,7 @@ def parse_profile(reply: str) -> Profile:
     )
 
 
-async def write_profile(llm: LLMClient, topics: Sequence[Topic], max_chars: int) -> Profile:
+async def write_profile(llm: TextGenerator, topics: Sequence[Topic], max_chars: int) -> Profile:
     """One LLM call per document. A long document gives the start of every section."""
     share = max(max_chars // max(len(topics), 1), 200)
     text = _prompt([Topic(t.title, t.text[:share]) for t in topics])

@@ -2,14 +2,21 @@
 
 import json
 import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from redis import Redis
 
 import app.worker.tasks as tasks
-from app.clients.llm import LLMError
+import app.worker.topics as worker_topics
+from app.clients.llm import LLMError, Usage
+from app.clients.usage import UsageLimitError
+from app.config import WorkerSettings
 from app.guardrails.topical import topic_score
 from app.rag.topics import (
     OVERVIEW_PARTS,
+    PROFILE_INSTRUCTIONS,
     Topic,
     TopicError,
     build_topics,
@@ -18,6 +25,7 @@ from app.rag.topics import (
     write_profile,
     write_questions,
 )
+from app.search.base import TOPICS, document_filter
 from app.worker.ingest import Resources, ingest
 from app.worker.topics import index_topics
 from tests.test_ingest import MARKDOWN, add_document, resources, row  # noqa: F401 - fixture
@@ -128,11 +136,7 @@ def test_topic_score(
 
 
 def stored(r: Resources, document_id: uuid.UUID) -> list[dict]:
-    hits = r.search.search(
-        index=r.settings.topics_index,
-        body={"size": 100, "query": {"term": {"document_id": str(document_id)}}},
-    )["hits"]["hits"]
-    return [h["_source"] for h in hits]
+    return [h.fields for h in r.search.fetch(TOPICS, document_filter(document_id), ())]
 
 
 def test_examples_and_overview_are_indexed_once(resources: Resources) -> None:  # noqa: F811
@@ -166,6 +170,44 @@ def test_without_a_gemini_key_only_the_topics_fail(
     tasks.generate_topics.run(str(doc_id))
     doc = row(resources, doc_id)
     assert (doc.status, doc.topic_status) == ("ready", "failed")
+
+
+def test_worker_calls_count_for_the_application_and_the_owner(
+    clean_redis: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Gemini:
+        client = SimpleNamespace(close=AsyncMock())
+
+        async def generate(self, instructions: str, prompt: str, usage: Usage) -> str:
+            usage.total_tokens = 500
+            if instructions == PROFILE_INSTRUCTIONS:
+                return json.dumps(PROFILE)
+            return reply(*range(1, prompt.count("### Topic") + 1))
+
+    monkeypatch.setattr(worker_topics, "make_gemini", lambda *_: Gemini())
+    settings = WorkerSettings(  # type: ignore[call-arg]
+        llm_provider="gemini", gemini_api_key="k", topic_batch_size=2
+    )
+    owner = uuid.uuid4()
+    _, questions = worker_topics._write(settings, [Topic("t", "x")] * 5, owner)
+    assert len(questions) == 5
+    redis = Redis.from_url(settings.redis_url)
+    assert redis.zcard("llm:calls:app") == 4  # the overview and three batches
+    calls = redis.zrange(f"llm:calls:user:{owner}", 0, -1)
+    assert [c.rsplit(b":", 1)[1] for c in calls] == [b"500"] * 4
+    redis.close()
+
+
+def test_daily_limit_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(*_args: object) -> None:
+        raise UsageLimitError("No more today.", 40_000)
+
+    statuses: list[str] = []
+    monkeypatch.setattr(tasks, "get_resources", lambda: None)
+    monkeypatch.setattr(tasks, "index_topics", refused)
+    monkeypatch.setattr(tasks, "set_topic_status", lambda _r, _d, s: statuses.append(s))
+    tasks.generate_topics.run(str(uuid.uuid4()))
+    assert statuses == ["failed"]
 
 
 def test_llm_failure_is_retried_then_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:

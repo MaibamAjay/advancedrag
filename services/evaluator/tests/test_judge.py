@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from evaluator.control import calls_key
 from evaluator.judge import Budget, DailyCounter, GeminiJudge, StopRun
-from tests.conftest import FakeRedis
+from tests.conftest import FakeQuota, FakeRedis
 
 
 class Clock:
@@ -71,13 +71,14 @@ class FakeCompletions:
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))])
 
 
-def judge(tmp_path: Path, replies: list[Any], b: Budget | None = None) -> GeminiJudge:
+def judge(tmp_path: Path, replies: list[Any], quota: FakeQuota | None = None) -> GeminiJudge:
     completions = FakeCompletions(replies)
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     return GeminiJudge(
         "gemini-test",
         "key",
-        b or budget()[0],
+        budget()[0],
+        quota or FakeQuota(),  # type: ignore[arg-type]
         tmp_path,
         client=client,
         sleep=lambda _: None,
@@ -120,3 +121,11 @@ def test_per_minute_429_waits_and_retries(tmp_path: Path) -> None:
     j = judge(tmp_path, [rate_limited(body), "ok"])
     assert j.generate("p") == "ok"
     assert j.budget.calls["judge"] == 2
+    assert j.quota.taken == 2 and j.quota.settled == 1  # type: ignore[attr-defined]
+
+
+def test_the_applications_daily_limit_stops_the_run(tmp_path: Path) -> None:
+    j = judge(tmp_path, [], FakeQuota(exhausted=True))
+    with pytest.raises(StopRun, match="Resume tomorrow"):
+        j.generate("p")
+    assert j.budget.total == 0  # Gemini was not called

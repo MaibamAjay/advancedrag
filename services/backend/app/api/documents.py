@@ -9,7 +9,6 @@ from typing import Annotated, BinaryIO, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile, status
-from opensearchpy import AsyncOpenSearch
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -20,6 +19,7 @@ from app.db.models import Document
 from app.db.session import SessionDep
 from app.logs import request_id_var
 from app.rag.formats import SUPPORTED_TYPES, content_type_for
+from app.search.base import SearchStore
 from app.storage.base import Storage
 from app.worker.queue import JobQueue
 
@@ -211,24 +211,10 @@ async def delete_document(
     request: Request,
     user: CurrentUser,
     session: SessionDep,
-    settings: SettingsDep,
 ) -> Response:
     doc = await _owned_document(session, user, document_id)
-    search: AsyncOpenSearch = request.app.state.opensearch
-    await search.delete_by_query(
-        index=f"{settings.opensearch_index},{settings.topics_index}",
-        body={
-            "query": {
-                "bool": {
-                    "filter": [
-                        {"term": {"document_id": str(doc.id)}},
-                        {"term": {"owner_id": str(user.id)}},
-                    ]
-                }
-            }
-        },
-        params={"refresh": "true", "conflicts": "proceed"},
-    )
+    search: SearchStore = request.app.state.search
+    await search.delete_document(doc.id, user.id)
     storage: Storage = request.app.state.storage
     await run_in_threadpool(storage.delete, doc.storage_key)
     await session.delete(doc)

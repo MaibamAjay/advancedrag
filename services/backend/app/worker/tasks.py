@@ -5,14 +5,14 @@ import uuid
 
 from billiard.exceptions import SoftTimeLimitExceeded
 from celery import Task
-from opensearchpy.exceptions import ConnectionError as SearchConnectionError
-from opensearchpy.exceptions import ConnectionTimeout
 from sqlalchemy.exc import OperationalError
 
 from app.clients.llm import LLMError
+from app.clients.usage import UsageLimitError
 from app.logs import request_id_var
 from app.rag.parsing import ParseError
 from app.rag.topics import TopicError
+from app.search.pinecone_store import TRANSIENT_ERRORS as SEARCH_ERRORS
 from app.worker.celery_app import celery_app
 from app.worker.ingest import mark_failed
 from app.worker.queue import INGEST_TASK
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 3
 # Infrastructure hiccups worth retrying; anything else fails the document at once.
-TRANSIENT_ERRORS = (SearchConnectionError, ConnectionTimeout, OperationalError, OSError)
+TRANSIENT_ERRORS = (*SEARCH_ERRORS, OperationalError, OSError)
 
 
 def _backoff_seconds(retries: int) -> int:
@@ -85,6 +85,13 @@ def generate_topics(self: Task, document_id: str) -> None:
         index_topics(doc_id, resources)
     except TopicsUnavailable as exc:
         logger.warning("document %s: no topical guardrail, %s", doc_id, exc)
+        set_topic_status(resources, doc_id, "failed")
+    except UsageLimitError as exc:  # the daily limit: retrying today would not help
+        logger.error(
+            "document %s: no topical guardrail, %s Then run `python -m app.worker.topics`",
+            doc_id,
+            exc.detail,
+        )
         set_topic_status(resources, doc_id, "failed")
     except (LLMError, TopicError, *TRANSIENT_ERRORS) as exc:
         if self.request.retries < MAX_RETRIES:

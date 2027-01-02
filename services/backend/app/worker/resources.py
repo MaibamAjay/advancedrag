@@ -1,10 +1,9 @@
 """Per-process resources: Docling, both encoders, tokenizer, secret and PII detection, DB and
-OpenSearch clients.
+search clients.
 
 Loaded once per worker process (Celery `worker_process_init`), never per task.
 """
 
-import asyncio
 import logging
 import time
 
@@ -18,7 +17,7 @@ from app.rag.chunking import ApproxTokenCounter, HfTokenCounter, TokenCounter
 from app.rag.embeddings import load_encoders
 from app.rag.parsing import make_converter, warm_up
 from app.rag.redaction import DocumentRedactor
-from app.search.client import make_async_client, make_sync_client
+from app.search.client import open_writer
 from app.search.setup import ensure_search
 from app.storage.base import LocalStorage
 from app.worker.ingest import Resources
@@ -28,20 +27,11 @@ logger = logging.getLogger(__name__)
 _resources: Resources | None = None
 
 
-async def _ensure_index() -> None:
-    settings = get_worker_settings()
-    client = make_async_client(settings)
-    try:
-        await ensure_search(client, settings)
-    finally:
-        await client.close()
-
-
 def load_resources() -> Resources:
     settings = get_worker_settings()
     started = time.perf_counter()
 
-    asyncio.run(_ensure_index())  # the backend also does this; whichever starts first wins
+    ensure_search(settings)  # the backend also does this; whichever starts first wins
 
     tokenizer: TokenCounter
     if settings.embedding_provider == "fake":
@@ -60,7 +50,7 @@ def load_resources() -> Resources:
     resources = Resources(
         settings=settings,
         sessions=sessionmaker(make_sync_engine(settings.database_url), expire_on_commit=False),
-        search=make_sync_client(settings),
+        search=open_writer(settings),
         storage=LocalStorage(settings.storage_dir),
         converter=converter,
         tokenizer=tokenizer,

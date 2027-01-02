@@ -11,11 +11,12 @@ import asyncio
 import logging
 import uuid
 
-from opensearchpy import OpenSearch, helpers
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.clients.llm import make_gemini
+from app.clients.redis import make_async_redis
+from app.clients.usage import MeteredLLM, UsageLimiter
 from app.config import WorkerSettings, get_worker_settings
 from app.db.models import Document
 from app.rag.topics import (
@@ -28,32 +29,29 @@ from app.rag.topics import (
     write_profile,
     write_questions,
 )
-from app.worker.ingest import Resources, delete_chunks
+from app.search.base import CHUNKS, TOPICS
+from app.worker.ingest import Resources
 
 logger = logging.getLogger(__name__)
 
-MAX_CHUNKS = 10_000  # OpenSearch's result window
+MAX_WAIT_S = 600  # per LLM call, for the limits per minute
 
 
 class TopicsUnavailable(Exception):
     """This worker has no LLM to write questions with."""
 
 
-def _load_topics(search: OpenSearch, settings: WorkerSettings, doc_id: uuid.UUID) -> list[Topic]:
-    hits = search.search(
-        index=settings.opensearch_index,
-        body={
-            "size": MAX_CHUNKS,
-            "_source": ["headings", "text"],
-            "query": {"term": {"document_id": str(doc_id)}},
-            "sort": ["chunk_index"],
-        },
-    )["hits"]["hits"]
-    chunks = [(tuple(h["_source"]["headings"]), h["_source"]["text"]) for h in hits]
-    return build_topics(chunks, settings.topic_max_chars, settings.topic_max_topics)
+def _load_topics(r: Resources, document_id: uuid.UUID, chunk_count: int | None) -> list[Topic]:
+    hits = r.search.fetch_rows(CHUNKS, document_id, chunk_count or 0, ["headings", "text"])
+    if len(hits) != chunk_count:  # Pinecone is eventually consistent: try again later
+        raise TopicError(f"{len(hits)} of {chunk_count} chunks can be read")
+    chunks = [(tuple(h.fields.get("headings") or ()), h.fields["text"]) for h in hits]
+    return build_topics(chunks, r.settings.topic_max_chars, r.settings.topic_max_topics)
 
 
-def _write(settings: WorkerSettings, topics: list[Topic]) -> tuple[Profile, list[list[str]]]:
+def _write(
+    settings: WorkerSettings, topics: list[Topic], owner_id: uuid.UUID
+) -> tuple[Profile, list[list[str]]]:
     if settings.llm_provider == "fake":
         return fake_profile(topics), fake_questions(topics)
     key = settings.gemini_api_key
@@ -61,12 +59,16 @@ def _write(settings: WorkerSettings, topics: list[Topic]) -> tuple[Profile, list
         raise TopicsUnavailable("needs LLM_PROVIDER=gemini and GEMINI_API_KEY")
 
     async def run() -> tuple[Profile, list[list[str]]]:
-        llm = make_gemini(key, settings.llm_model, settings.llm_timeout_s)
+        gemini = make_gemini(key, settings.llm_model, settings.llm_timeout_s)
+        redis = make_async_redis(settings.redis_url)
+        # Counts for the owner, like their questions in the chat.
+        llm = MeteredLLM(gemini, UsageLimiter(redis, settings), owner_id, MAX_WAIT_S)
         try:
             profile = await write_profile(llm, topics, settings.overview_max_chars)
             return profile, await write_questions(llm, topics, settings.topic_batch_size)
         finally:
-            await llm.client.close()
+            await gemini.client.close()
+            await redis.aclose()
 
     return asyncio.run(run())
 
@@ -89,12 +91,12 @@ def index_topics(document_id: uuid.UUID, r: Resources) -> int:
         if doc is None or doc.status != "ready":
             logger.warning("document %s is gone or not ready; no topics written", document_id)
             return 0
-        owner_id = doc.owner_id
+        owner_id, chunk_count = doc.owner_id, doc.chunk_count
 
-    topics = _load_topics(r.search, r.settings, document_id)
+    topics = _load_topics(r, document_id, chunk_count)
     if not topics:
         raise TopicError("the document has no text")
-    profile, questions = _write(r.settings, topics)
+    profile, questions = _write(r.settings, topics, owner_id)
     rows = [
         {"kind": "question", "topic": t.title, "question": q}
         for t, qs in zip(topics, questions, strict=True)
@@ -106,29 +108,16 @@ def index_topics(document_id: uuid.UUID, r: Resources) -> int:
         [row.get("text") or row["question"] for row in rows]
     )
 
-    index = r.settings.topics_index
-    delete_chunks(r.search, index, document_id)  # replace, never append
-    helpers.bulk(
-        r.search,
+    r.search.replace(
+        TOPICS,
+        document_id,
         [
-            {
-                "_op_type": "index",
-                "_index": index,
-                "_id": f"{document_id}:{i}",
-                "_source": {
-                    "document_id": str(document_id),
-                    "owner_id": str(owner_id),
-                    "position": i,
-                    "dense_embedding": vector,
-                    **row,
-                },
-            }
-            for i, (row, vector) in enumerate(zip(rows, vectors, strict=True))
+            {"owner_id": str(owner_id), "dense_embedding": vector, **row}
+            for row, vector in zip(rows, vectors, strict=True)
         ],
-        refresh="wait_for",
     )
     if not set_topic_status(r, document_id, "ready"):
-        delete_chunks(r.search, index, document_id)
+        r.search.delete(TOPICS, document_id)
         return 0
     logger.info("document %s: %d examples for %d topics", document_id, len(rows), len(topics))
     return len(topics)

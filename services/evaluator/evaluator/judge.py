@@ -2,6 +2,7 @@
 
 - `Budget` paces every Gemini call of a run (the app's answers and the judge calls) to
   EVAL_RPM, stops at the run's `max_calls`, and counts each call against the daily cap.
+- `AppQuota` (quota.py) holds the limits that the judge shares with the chat and the worker.
 - `GeminiJudge` caches replies by prompt on disk, so a resumed or repeated run never pays
   twice for the same prompt. A reply that is not valid JSON is not kept, so it is retried.
 - A daily-quota 429 from Gemini stops the run (it can be resumed the next day).
@@ -21,6 +22,7 @@ from openai import APIConnectionError, APITimeoutError, InternalServerError, Ope
 from redis import Redis
 
 from evaluator.control import CALLS_TTL_S, calls_key
+from evaluator.quota import AppQuota, QuotaExhausted
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +83,7 @@ class Budget:
         self.calls[kind] += 1
 
     def refund(self, kind: str) -> None:
-        """The app's no-answer guard answered without calling Gemini."""
+        """Gemini was not called after all, e.g. the app's no-answer guard answered."""
         self.calls[kind] -= 1
         self.daily.refund()
 
@@ -97,6 +99,7 @@ class GeminiJudge(DeepEvalBaseLLM):
         model: str,
         api_key: str,
         budget: Budget,
+        quota: AppQuota,
         cache_dir: Path,
         *,
         client: Any = None,
@@ -105,7 +108,8 @@ class GeminiJudge(DeepEvalBaseLLM):
         self._client = client or OpenAI(
             api_key=api_key, base_url=GEMINI_BASE_URL, timeout=JUDGE_TIMEOUT_S, max_retries=0
         )
-        self.budget, self.cache_dir, self.sleep = budget, cache_dir, sleep
+        self.budget, self.quota = budget, quota
+        self.cache_dir, self.sleep = cache_dir, sleep
         self.cache_hits = 0
         self.stopped: str | None = None
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -149,9 +153,15 @@ class GeminiJudge(DeepEvalBaseLLM):
         for attempt in range(3):
             try:
                 self.budget.take("judge")
+                try:
+                    call = self.quota.take(prompt)
+                except QuotaExhausted as exc:
+                    self.budget.refund("judge")
+                    raise StopRun(str(exc)) from None
                 response = self._client.chat.completions.create(
                     model=self.name, messages=[{"role": "user", "content": prompt}]
                 )
+                self.quota.settle(call, response)
             except StopRun as exc:
                 self.stopped = str(exc)
                 raise

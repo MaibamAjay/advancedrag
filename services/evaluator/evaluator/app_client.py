@@ -1,24 +1,40 @@
 """The app's HTTP API, used as the eval user (the evaluator imports no backend code)."""
 
+import logging
 import mimetypes
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
 SESSION_COOKIE = "session"  # app.auth.tokens
+MAX_WAIT_S = 3600  # the longest per-user limit is per hour
 
 
 class AppError(RuntimeError):
-    def __init__(self, status: int, body: str) -> None:
+    def __init__(self, status: int, body: str, retry_after_s: int | None = None) -> None:
         super().__init__(f"HTTP {status}: {body[:300]}")
         self.status = status
+        self.retry_after_s = retry_after_s  # with a 429
 
 
 class AppClient:
-    def __init__(self, app_url: str, timeout_s: float = 180.0) -> None:
-        self.http = httpx.Client(base_url=app_url.rstrip("/") + "/api", timeout=timeout_s)
+    def __init__(
+        self,
+        app_url: str,
+        timeout_s: float = 180.0,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.http = httpx.Client(
+            base_url=app_url.rstrip("/") + "/api", timeout=timeout_s, transport=transport
+        )
+        self.sleep = sleep
 
     def close(self) -> None:
         self.http.close()
@@ -26,7 +42,12 @@ class AppClient:
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         response = self.http.request(method, path, **kwargs)
         if response.status_code >= 400:
-            raise AppError(response.status_code, response.text)
+            retry_after = response.headers.get("Retry-After", "")
+            raise AppError(
+                response.status_code,
+                response.text,
+                int(retry_after) if retry_after.isdigit() else None,
+            )
         return response
 
     def sign_in(self, email: str, password: str) -> None:
@@ -78,5 +99,18 @@ class AppClient:
                 time.sleep(2)
 
     def ask(self, question: str) -> dict[str, Any]:
-        """Debug mode: the response includes the retrieved chunks with their text."""
-        return self._request("POST", "/chat", json={"question": question, "debug": True}).json()
+        """Debug mode: the response includes the retrieved chunks with their text.
+
+        The app's usage limits apply to the eval user too: wait for those per minute and hour. The
+        daily one is raised as an AppError.
+        """
+        while True:
+            try:
+                return self._request(
+                    "POST", "/chat", json={"question": question, "debug": True}
+                ).json()
+            except AppError as exc:
+                if exc.status != 429 or not 0 < (exc.retry_after_s or 0) <= MAX_WAIT_S:
+                    raise
+                logger.info("app usage limit reached; waiting %d s", exc.retry_after_s)
+                self.sleep(exc.retry_after_s)

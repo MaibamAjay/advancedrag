@@ -12,9 +12,10 @@ from typing import Any
 
 
 class ApiError(RuntimeError):
-    def __init__(self, status: int, body: str) -> None:
+    def __init__(self, status: int, body: str, retry_after: str | None = None) -> None:
         super().__init__(f"HTTP {status}: {body[:300]}")
         self.status = status
+        self.retry_after = retry_after  # seconds, with a 429
 
 
 class Client:
@@ -46,7 +47,9 @@ class Client:
             with self.opener.open(req, timeout=self.timeout_s) as response:  # noqa: S310
                 raw = response.read()
         except urllib.error.HTTPError as exc:
-            raise ApiError(exc.code, exc.read().decode(errors="replace")) from None
+            raise ApiError(
+                exc.code, exc.read().decode(errors="replace"), exc.headers.get("Retry-After")
+            ) from None
         return json.loads(raw) if raw else None
 
     # --- auth -----------------------------------------------------------------------
