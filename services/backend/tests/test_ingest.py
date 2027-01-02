@@ -1,25 +1,23 @@
 """The worker pipeline end to end: Docling conversion, chunking, fake encoders, real Postgres and
-OpenSearch. Markdown and HTML need no Docling models, so these tests stay fast."""
+a fake index. Markdown and HTML need no Docling models, so these tests stay fast."""
 
-import asyncio
 import os
 import uuid
 from collections.abc import Iterator
 from io import BytesIO
 
 import pytest
-from opensearchpy import OpenSearch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.config import WorkerSettings
 from app.db.models import Document, User
-from app.rag.chunking import ApproxTokenCounter
+from app.rag.chunking import ApproxTokenCounter, Chunk, context_text
 from app.rag.embeddings import load_encoders
 from app.rag.parsing import make_converter
 from app.rag.redaction import DocumentRedactor
-from app.search.client import make_async_client
-from app.search.setup import ensure_search
+from app.search.base import CHUNKS, document_filter
+from app.search.client import open_writer
 from app.storage.base import LocalStorage
 from app.worker.ingest import Resources, ingest
 from app.worker.tasks import ingest_document
@@ -43,18 +41,12 @@ MARKDOWN = f"""# Handbook
 
 @pytest.fixture
 def resources(
-    clean_db: None, clean_search: None, tmp_path, redactor: DocumentRedactor
+    clean_db: None, clean_redis: None, tmp_path, redactor: DocumentRedactor
 ) -> Iterator[Resources]:
     settings = WorkerSettings(storage_dir=str(tmp_path), chunk_max_tokens=128, docling_ocr=False)
 
-    async def setup() -> None:
-        client = make_async_client(settings)
-        await ensure_search(client, settings)
-        await client.close()
-
-    asyncio.run(setup())
     engine = create_engine(settings.database_url)
-    search = OpenSearch(hosts=[settings.opensearch_url], timeout=30)
+    search = open_writer(settings)
     yield Resources(
         settings=settings,
         sessions=sessionmaker(engine, expire_on_commit=False),
@@ -89,11 +81,7 @@ def add_document(r: Resources, filename: str, content: bytes) -> uuid.UUID:
 
 
 def indexed_chunks(r: Resources, document_id: uuid.UUID) -> list[dict]:
-    hits = r.search.search(
-        index=r.settings.opensearch_index,
-        body={"size": 1000, "query": {"term": {"document_id": str(document_id)}}},
-    )["hits"]["hits"]
-    return sorted((h["_source"] | {"_id": h["_id"]} for h in hits), key=lambda s: s["chunk_index"])
+    return [h.fields for h in r.search.fetch(CHUNKS, document_filter(document_id), ())]
 
 
 def row(r: Resources, document_id: uuid.UUID) -> Document:
@@ -119,7 +107,8 @@ def test_ingest_markdown_indexes_chunks_and_marks_ready(resources: Resources) ->
     tok = resources.tokenizer
     for c in chunks:
         assert c["token_count"] <= 128
-        assert tok.count(c["context_text"]) + tok.special_tokens == c["token_count"]
+        embedded = context_text(Chunk(c["text"], tuple(c["headings"]), None, None))
+        assert tok.count(embedded) + tok.special_tokens == c["token_count"]
         assert len(c["dense_embedding"]) == resources.settings.dense_dim
         assert c["sparse_embedding"]  # token -> weight map
         assert c["owner_id"] == str(doc.owner_id)
@@ -166,19 +155,16 @@ def test_missing_document_row_is_skipped(resources: Resources) -> None:
 def test_document_deleted_mid_ingest_leaves_no_chunks(
     resources: Resources, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import app.worker.ingest as ingest_module
-
     doc_id = add_document(resources, "handbook.md", MARKDOWN.encode())
-    real_bulk = ingest_module.helpers.bulk
+    replace = resources.search.replace
 
-    def bulk_then_delete_row(*args, **kwargs):
-        out = real_bulk(*args, **kwargs)
+    def replace_then_delete_row(*args) -> None:
+        replace(*args)
         with resources.sessions() as session:  # the user deletes the document meanwhile
             session.delete(session.get(Document, doc_id))
             session.commit()
-        return out
 
-    monkeypatch.setattr(ingest_module.helpers, "bulk", bulk_then_delete_row)
+    monkeypatch.setattr(resources.search, "replace", replace_then_delete_row)
     assert ingest(doc_id, resources) is None
     assert indexed_chunks(resources, doc_id) == []
 

@@ -16,16 +16,15 @@ import math
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
 
-from opensearchpy import AsyncOpenSearch
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Document
 from app.guardrails.base import Block
 from app.rag.embeddings import DenseEncoder
-from app.rag.retrieval import RetrievedChunk, dense_subquery, owner_filter
+from app.rag.retrieval import RetrievedChunk
+from app.search.base import TOPICS, Hit, SearchStore, all_of, owner_filter
 
 OFF_TOPIC = Block(
     "topical",
@@ -123,29 +122,20 @@ def _closest(vector: list[float], others: Sequence[list[float]]) -> float:
 
 
 async def _nearest(
-    search: AsyncOpenSearch,
-    index: str,
+    search: SearchStore,
     vector: list[float],
     kinds: list[str],
     size: int,
     owner_id: uuid.UUID,
     document_id: uuid.UUID | str | None,
-) -> list[tuple[float, dict[str, Any]]]:
-    query = dense_subquery(vector, owner_id, size, document_id)
-    filters = [owner_filter(owner_id, document_id), {"terms": {"kind": kinds}}]
-    query["knn"]["dense_embedding"]["filter"] = {"bool": {"filter": filters}}
-    fields = ["document_id", "kind", "question"]
-    response = await search.search(
-        index=index, body={"size": size, "_source": fields, "query": query}
-    )
-    # OpenSearch reports cosine similarity as (1 + cosine) / 2.
-    return [(2 * float(h["_score"]) - 1, h["_source"]) for h in response["hits"]["hits"]]
+) -> list[Hit]:
+    where = all_of(owner_filter(owner_id, document_id), {"kind": {"$in": kinds}})
+    return await search.search(TOPICS, [vector], where, size, ["document_id", "kind", "question"])
 
 
 async def match_topic(
     session: AsyncSession,
-    search: AsyncOpenSearch,
-    index: str,
+    search: SearchStore,
     vector: list[float],
     requests: RequestVectors,
     topic_min: float,
@@ -165,34 +155,31 @@ async def match_topic(
     if await session.scalar(query.limit(1)) is not None:
         return None
     related = await _nearest(
-        search, index, vector, ["question", "overview"], EXAMPLES, owner_id, document_id
+        search, vector, ["question", "overview"], EXAMPLES, owner_id, document_id
     )
     if not related:
         return None
-    similarity, best = related[0]
+    similarity, best = related[0].score, related[0].fields
     # Only the closest document's unrelated questions count: another document may cover them.
-    unrelated = await _nearest(
-        search, index, vector, ["unrelated"], 1, owner_id, best["document_id"]
-    )
+    unrelated = await _nearest(search, vector, ["unrelated"], 1, owner_id, best["document_id"])
     general, contrast = await asyncio.to_thread(
         lambda: (_closest(vector, requests.general), _closest(vector, requests.contrast))
     )
     score, is_general = topic_score(
-        similarity, general, unrelated[0][0] if unrelated else -1.0, contrast, topic_min
+        similarity, general, unrelated[0].score if unrelated else -1.0, contrast, topic_min
     )
     return TopicMatch(
         score,
         is_general,
         best["kind"] == "overview",
         best["document_id"],
-        tuple(s["question"] for _, s in related if s["kind"] == "question"),
+        tuple(h.fields["question"] for h in related if h.fields["kind"] == "question"),
     )
 
 
 async def load_overviews(
     session: AsyncSession,
-    search: AsyncOpenSearch,
-    index: str,
+    search: SearchStore,
     owner_id: uuid.UUID,
     document_id: uuid.UUID | str | None,
     limit: int,
@@ -207,27 +194,14 @@ async def load_overviews(
     names = {str(row.id): row.filename for row in rows}
     if not names:
         return []
-    response = await search.search(
-        index=index,
-        body={
-            "size": 10 * len(names),
-            "_source": ["document_id", "topic", "text"],
-            "query": {
-                "bool": {
-                    "filter": [
-                        owner_filter(owner_id),
-                        {"terms": {"document_id": list(names)}},
-                        {"term": {"kind": "overview"}},
-                    ]
-                }
-            },
-            "sort": ["position"],
-        },
+    where = all_of(
+        owner_filter(owner_id),
+        {"document_id": {"$in": list(names)}},
+        {"kind": {"$eq": "overview"}},
     )
     parts: dict[str, list[str]] = {doc_id: [] for doc_id in names}
-    for hit in response["hits"]["hits"]:
-        source = hit["_source"]
-        parts[source["document_id"]].append(f"{source['topic']}:\n{source['text']}")
+    for hit in await search.fetch(TOPICS, where, ["document_id", "topic", "text"]):
+        parts[hit.fields["document_id"]].append(f"{hit.fields['topic']}:\n{hit.fields['text']}")
     return [
         RetrievedChunk(
             chunk_id=f"{doc_id}:overview",

@@ -3,9 +3,9 @@
 Upload your documents, ask questions, and get answers that cite the exact file and page.
 
 This repository is the base of an advanced RAG (retrieval-augmented generation) platform.
-One `docker compose up` starts eight containers. They cover sign-in (email/password,
+One `docker compose up` starts seven containers. They cover sign-in (email/password,
 Google, Microsoft), document ingestion with Docling, hybrid dense + sparse search in
-OpenSearch, streamed answers with numbered citations, and an offline evaluation that
+Pinecone, streamed answers with numbered citations, and an offline evaluation that
 admins run from the admin panel.
 
 - Specification: [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md)
@@ -30,7 +30,7 @@ admins run from the admin panel.
 ## How it works
 
 Only the proxy is reachable from the browser. Every other service sits on the private
-Compose network.
+Compose network. The search index is the one part outside it, in Pinecone's cloud.
 
 | Service | What it does |
 | --- | --- |
@@ -39,7 +39,7 @@ Compose network.
 | `backend` (FastAPI) | Auth, uploads, query encoding, hybrid search, answer generation (SSE streaming) |
 | `worker` (Celery) | Ingestion: Docling parsing (with OCR), chunking, dense + sparse embedding, indexing |
 | `db` (Postgres 16) | Users, SSO identities, documents and their processing status |
-| `opensearch` (3.x) | Chunks with dense vectors (`knn_vector`) and sparse token weights (`rank_features`); hybrid query fused with RRF |
+| Pinecone (cloud, no container) | One index: the `chunks` namespace with dense and sparse vectors, searched together and fused with RRF, and the `topics` namespace for the topical check |
 | `redis` (7) | Job queues for the worker and the evaluator; login rate limits; LLM usage limits; the evaluation call budget |
 | `evaluator` (Celery + DeepEval) | Offline evaluation runs started from the admin panel: asks the app every golden question, scores the answers with DeepEval (Gemini as the judge) |
 
@@ -88,21 +88,26 @@ Documents uploaded before the guardrails, or before migration 005, have no such 
 topical check skips them. Write them with `docker compose exec worker python -m app.worker.topics` (one Gemini
 call per document plus one per 10 topics).
 
-**Questions.** The question is encoded with both models, and one OpenSearch `hybrid` query
+**Questions.** The question is encoded with both models, and one Pinecone search
 fuses the dense and sparse results with RRF, always filtered to the asking user's own
 chunks. The top 6 chunks go to the LLM as numbered sources. The answer streams back with
 `[n]` citations that open the source file at the cited page. If nothing in your documents
 matches, you get "not in your documents" without an LLM call.
 
+**What Pinecone stores.** The text, headings, file names, page numbers and vectors of every chunk,
+the sample questions and the overviews, with document and user ids. Secrets and critical personal
+data are removed first; names, emails and phone numbers are not. Of a question it gets the vectors,
+not the text. Original files and accounts stay on your server.
+
 ## Requirements
 
 - Docker with Compose **2.24 or newer** (Docker Desktop on Windows/macOS is fine)
-- About **8 GB of memory** for Docker. The stack uses about 4–5 GB once the models are
+- About **6 GB of memory** for Docker. The stack uses about 3 GB once the models are
   loaded.
-- About **15 GB of disk**: images about 8 GB, models about 1.2 GB, plus your data.
+- About **15 GB of disk**: images about 8 GB (the worker's is the largest), models about 1.2 GB, plus your data.
 - For local tests and tools: [uv](https://docs.astral.sh/uv/), Node 22+, Python 3.11+
-- Linux hosts only: `sudo sysctl -w vm.max_map_count=262144` (persist it in
-  `/etc/sysctl.conf`), or OpenSearch will not start. Docker Desktop already sets it.
+- A **Pinecone** API key: https://app.pinecone.io. The free plan is enough to start (in January
+  2027: 2 GB of data, 5 indexes, only region `us-east-1`).
 - An LLM key: **Gemini** (free tier at https://aistudio.google.com/apikey) or OpenAI
 
 ## Quick start (development)
@@ -117,6 +122,7 @@ Fill in `.env`:
 | --- | --- |
 | `POSTGRES_PASSWORD` | Any strong password |
 | `JWT_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `PINECONE_API_KEY` | Your Pinecone key. The index `PINECONE_INDEX` is created at the first start. |
 | `GEMINI_API_KEY` | Your Gemini key (`LLM_PROVIDER=gemini` and `LLM_MODEL=gemini-3.5-flash-lite` are already set) |
 
 Then:
@@ -138,10 +144,10 @@ Useful URLs in development:
 | URL | What |
 | --- | --- |
 | http://localhost:8080 | The app (through the proxy) |
-| http://localhost:8080/api/health | Readiness: db, redis, opensearch, search index, models |
+| http://localhost:8080/api/health | Readiness: db, redis, search (Pinecone), models, guardrails |
 | http://localhost:8080/api/docs | API docs (development only) |
 | `127.0.0.1:5433` | Postgres (user `rag`, db `rag`). Port 5433, because a native Postgres often owns 5432. |
-| http://localhost:9200 | OpenSearch (localhost only) |
+| https://app.pinecone.io | The search index |
 
 ### Optional: Google and Microsoft sign-in
 
@@ -244,8 +250,8 @@ next to each one.
 
 | File | Loaded | Contains |
 | --- | --- | --- |
-| `docker-compose.yml` | Always | All eight services, volumes, health checks, the environment each service gets. Only the proxy publishes a port (8080). |
-| `docker-compose.override.yml` | Automatically by `docker compose up` (development) | Bind mounts and hot reload, dependency sync at start, and localhost-only ports for the backend (8000), Postgres (5433), OpenSearch (9200) and Redis (6379). |
+| `docker-compose.yml` | Always | All seven services, volumes, health checks, the environment each service gets. Only the proxy publishes a port (8080). |
+| `docker-compose.override.yml` | Automatically by `docker compose up` (development) | Bind mounts and hot reload, dependency sync at start, and localhost-only ports for the backend (8000), Postgres (5433) and Redis (6379). |
 | `docker-compose.staging.yml` | Only with `-f` (staging) | The production setup with smaller memory limits, on port 8081 (`STAGING_PORT`), as its own Compose project with its own volumes. |
 | `docker-compose.prod.yml` | Only with `-f` (production) | Images from GHCR tagged with a commit SHA, restart policies, resource limits, the proxy on port 80, and production sizing: 1 API process and 1 worker container. |
 
@@ -260,9 +266,10 @@ workflow.
 
 ## Testing
 
-Start the development stack first: backend tests use the real Postgres, Redis and
-OpenSearch. They create a `rag_test` database and test-only search indexes and never touch
-your data. Tests never call an LLM or download models: they use fake encoders and a fake LLM.
+Start the development stack first: backend tests use the real Postgres and Redis.
+They create a `rag_test` database, use Redis database 15 (also for a fake search index) and never
+touch your data. `uv run pytest -m pinecone` checks the search code on a temporary index in your
+Pinecone account, which it deletes afterwards. Tests never call an LLM or download models: they use fake encoders and a fake LLM.
 
 ```sh
 cd services/backend
@@ -356,7 +363,7 @@ Five GitHub Actions workflows live in `.github/workflows/`:
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| `backend.yml` | Pull requests changing `services/backend/`; every push to `develop`, `staging` and `main` | uv (locked, cached), ruff, pytest against Postgres, Redis and OpenSearch service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
+| `backend.yml` | Pull requests changing `services/backend/`; every push to `develop`, `staging` and `main` | uv (locked, cached), ruff, pytest against Postgres and Redis service containers. On `main`: builds and pushes `rag-api` and `rag-worker`. |
 | `frontend.yml` | Pull requests changing `services/frontend/`; every push to `develop`, `staging` and `main` | `npm ci`, lint (oxlint), type check, Vitest. On `main`: builds and pushes `rag-frontend`. |
 | `evaluator.yml` | Pull requests changing `services/evaluator/` or `eval/golden.jsonl`; every push to `develop`, `staging` and `main` | uv (locked), ruff, pytest (fakes only). On `main`: builds and pushes `rag-evaluator`. |
 | `e2e.yml` | Pull requests touching services, deploy, eval or Compose | Full stack with fake providers, real Docling on `eval/sample.pdf` (models cached between runs), `eval/e2e.py`. Logs are attached on failure. |
@@ -404,9 +411,8 @@ Staging runs the production images with production settings (Secure cookies, no 
 
 Production runs the same images that CI built and pushed to GHCR.
 
-1. **Prepare a server.** Install Docker and Compose 2.24+. Set `vm.max_map_count=262144`
-   permanently. Give it at least 16 GB of memory; the production file allows OpenSearch
-   8 GB and the worker 8 GB.
+1. **Prepare a server.** Install Docker and Compose 2.24+. Give it at least
+   12 GB of memory; the production file allows the backend 4 GB and the worker 8 GB.
 2. **Copy the files** the stack needs: `docker-compose.yml`, `docker-compose.prod.yml`,
    `deploy/nginx.conf`, and a production `.env`.
 3. **Log in to GHCR** if the packages are private:
@@ -416,7 +422,7 @@ Production runs the same images that CI built and pushed to GHCR.
    - `APP_ENV=production` (Secure cookies, no API docs)
    - `PUBLIC_BASE_URL=https://your.domain`
    - new, strong `POSTGRES_PASSWORD` and `JWT_SECRET`
-   - your LLM key
+   - your LLM key, `PINECONE_API_KEY`, and a `PINECONE_INDEX` that no other environment uses
    - `GH_OWNER` (your GitHub user or organization, lowercase) and `TAG` (the commit SHA to
      deploy)
 5. **Migrate, then start:**
@@ -436,8 +442,8 @@ Production runs the same images that CI built and pushed to GHCR.
    each provider. For Google, publish the app (Audience) so any user can sign in.
 8. **Update** to a new version: set `TAG` to the new commit SHA, then repeat step 5.
    Migrations run before the new containers start.
-9. **Back up** the `pgdata` volume (`pg_dump`) and the `uploads` volume. The OpenSearch
-   index can be rebuilt by re-ingesting the uploads. `model-cache` is downloaded again
+9. **Back up** the `pgdata` volume (`pg_dump`) and the `uploads` volume. The search
+   index can be rebuilt from them: `python -m app.worker.reindex` in the worker. `model-cache` is downloaded again
    automatically.
 
 Sizing: production runs **1 API process** (it serves many requests at once; each extra
@@ -452,7 +458,8 @@ requests to improve its products. Use a paid key for confidential content.
 | Symptom | Cause and fix |
 | --- | --- |
 | `/api/health` is 503 for a while after start | The models are still loading or downloading. The `models` check turns `ok` when done. |
-| OpenSearch exits at start on Linux | Set `vm.max_map_count=262144` (see Requirements). |
+| The backend stops with "PINECONE_API_KEY is required" | Set the key in `.env`, then `docker compose up -d`. |
+| Older documents are "ready" but never found | The search index is new or empty. Queue them again: `docker compose exec worker python -m app.worker.reindex` (parses every file again and uses LLM calls). |
 | Port 5432 already in use | Development already uses 5433 for Postgres. Another service may own 8080: change the proxy port in `docker-compose.yml`. |
 | Hot reload does nothing on Windows/macOS | File events do not cross bind mounts; the override enables polling. Keep `WATCHFILES_FORCE_POLLING` and `VITE_USE_POLLING`. |
 | Chat says "The language model is unavailable" | Check `LLM_PROVIDER`, `LLM_MODEL` and the key in `.env`, then run `docker compose up -d backend`. The backend log has the reason with the request id. |

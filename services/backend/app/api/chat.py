@@ -21,7 +21,6 @@ from dataclasses import dataclass, field, replace
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from opensearchpy import AsyncOpenSearch
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,13 +42,11 @@ from app.rag.rerank import Reranker
 from app.rag.retrieval import (
     RetrievedChunk,
     best_dense_similarity,
-    build_hybrid_query,
-    dense_subquery,
     hybrid_search,
-    sparse_subquery,
-    subquery_ranks,
+    query_ranks,
 )
 from app.rag.rewrite import UNRELATED, LLMRewriter, search_text, unmask
+from app.search.base import Rrf, SearchStore
 
 logger = logging.getLogger(__name__)
 
@@ -182,14 +179,14 @@ async def _retrieve(
         )
     rewriter = LLMRewriter(llm)
     reranker: Reranker = state.reranker
-    search: AsyncOpenSearch = state.opensearch
-    index = settings.opensearch_index
+    search: SearchStore = state.search
 
     checked = await guardrails.check(body.question.strip(), llm, bool(body.history))
     if checked.block:
         return _blocked(checked)
 
-    # Search is local, so it uses the question as typed: a masked name could not be found.
+    # The search uses the question as typed: a masked name could not be found. Pinecone gets its
+    # vectors, never its text.
     question = body.question.strip()
 
     async def match(text: str) -> TopicMatch | None:
@@ -198,7 +195,6 @@ async def _retrieve(
         return await match_topic(
             session,
             search,
-            settings.topics_index,
             vectors[0],
             state.request_vectors,
             settings.topic_min_similarity,
@@ -242,7 +238,6 @@ async def _retrieve(
         overviews = await load_overviews(
             session,
             search,
-            settings.topics_index,
             owner_id,
             body.document_id if topic.general else topic.document_id,
             settings.context_top_k,
@@ -261,23 +256,20 @@ async def _retrieve(
     encode_ms = _ms(start)
 
     start = time.perf_counter()
-    query = build_hybrid_query(
-        vector,
-        tokens,
-        owner_id,
-        size=settings.context_top_k,
-        candidates=settings.candidates_per_query,
-        document_id=body.document_id,
-        rewritten=rewritten_query,
-    )
+    versions = [(vector, tokens), *([rewritten_query] if rewritten_query else [])]
     chunks, similarity = await asyncio.gather(
-        hybrid_search(search, index, settings.opensearch_pipeline, query),
-        best_dense_similarity(search, index, vector, owner_id, body.document_id),
+        hybrid_search(
+            search,
+            versions,
+            owner_id,
+            size=settings.context_top_k,
+            rrf=Rrf(settings.candidates_per_query, settings.rrf_k),
+            document_id=body.document_id,
+        ),
+        best_dense_similarity(search, vector, owner_id, body.document_id),
     )
     if rewritten_query and similarity is not None:
-        other = await best_dense_similarity(
-            search, index, rewritten_query[0], owner_id, body.document_id
-        )
+        other = await best_dense_similarity(search, rewritten_query[0], owner_id, body.document_id)
         similarity = max(similarity, other or similarity)
     search_ms = round(_ms(start) + topic_ms, 1)
 
@@ -290,18 +282,12 @@ async def _retrieve(
     debug = None
     if body.debug and chunks:
         dense_ranks, sparse_ranks = await asyncio.gather(
-            subquery_ranks(
-                search,
-                index,
-                dense_subquery(vector, owner_id, settings.candidates_per_query, body.document_id),
-                settings.candidates_per_query,
-            ),
-            subquery_ranks(
-                search,
-                index,
-                sparse_subquery(tokens, owner_id, body.document_id),
-                settings.candidates_per_query,
-            ),
+            *(
+                query_ranks(
+                    search, query, owner_id, settings.candidates_per_query, body.document_id
+                )
+                for query in (vector, tokens)
+            )
         )
         debug = [
             DebugChunk(

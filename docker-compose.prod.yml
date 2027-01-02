@@ -23,11 +23,5 @@ services:
     restart: unless-stopped
     deploy:
       resources: {limits: {memory: 1G}}
-  opensearch:
-    environment:
-      OPENSEARCH_JAVA_OPTS: -Xms4g -Xmx4g      # about half the container's memory
-    restart: unless-stopped
-    deploy:
-      resources: {limits: {memory: 8G}}
   db:       {restart: unless-stopped}
   redis:    {restart: unless-stopped}

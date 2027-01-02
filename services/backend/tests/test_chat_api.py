@@ -1,4 +1,4 @@
-"""POST /api/chat with fake encoders and a fake LLM against real Postgres, Redis and OpenSearch."""
+"""POST /api/chat with fake encoders and a fake LLM against real Postgres and Redis."""
 
 import json
 import os
@@ -6,16 +6,15 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from opensearchpy import OpenSearch
 from sqlalchemy import create_engine, update
 
 from app.clients.llm import FakeLLM
 from app.db.models import Document
 from app.rag.embeddings import FakeDenseEncoder, FakeSparseEncoder
-from app.rag.retrieval import build_hybrid_query
+from app.search.base import CHUNKS, TOPICS, document_filter
+from app.search.fake import FakeWriter
 
 PASSWORD = "long enough pw"
-INDEX = os.environ["OPENSEARCH_INDEX"]
 
 REFUND = "Refund policy: customers can request a refund within 30 days of purchase."
 SHIPPING = "Shipping policy: orders ship within 2 business days from our warehouse."
@@ -30,13 +29,13 @@ def sign_in(client: TestClient, email: str) -> uuid.UUID:
 
 @pytest.fixture
 def search(client: TestClient):
-    s = OpenSearch(hosts=[os.environ["OPENSEARCH_URL"]], timeout=10)
+    s = FakeWriter(os.environ["REDIS_URL"])
     yield s
     s.close()
 
 
 def index_chunks(
-    search: OpenSearch,
+    search: FakeWriter,
     owner: uuid.UUID,
     filename: str,
     texts: list[str],
@@ -45,26 +44,21 @@ def index_chunks(
     """Index fake-encoded chunks the way the worker does; returns the document id."""
     dense, sparse = FakeDenseEncoder(int(os.environ["DENSE_DIM"])), FakeSparseEncoder()
     document_id = document_id or str(uuid.uuid4())
-    for i, text in enumerate(texts):
-        search.index(
-            index=INDEX,
-            id=f"{document_id}:{i}",
-            body={
-                "document_id": document_id,
-                "owner_id": str(owner),
-                "filename": filename,
-                "chunk_index": i,
-                "page_from": i + 1,
-                "page_to": i + 1,
-                "token_count": 20,
-                "headings": ["Policies"],
-                "text": text,
-                "context_text": f"Policies\n\n{text}",
-                "dense_embedding": dense.encode_documents([f"Policies\n\n{text}"])[0],
-                "sparse_embedding": sparse.encode_documents([f"Policies\n\n{text}"])[0],
-            },
-        )
-    search.indices.refresh(index=INDEX)
+    rows = [
+        {
+            "owner_id": str(owner),
+            "filename": filename,
+            "page_from": i,
+            "page_to": i,
+            "token_count": 20,
+            "headings": ["Policies"],
+            "text": text,
+            "dense_embedding": dense.encode_documents([f"Policies\n\n{text}"])[0],
+            "sparse_embedding": sparse.encode_documents([f"Policies\n\n{text}"])[0],
+        }
+        for i, text in enumerate(texts, start=1)
+    ]
+    search.replace(CHUNKS, uuid.UUID(document_id), rows)
     return document_id
 
 
@@ -72,7 +66,7 @@ def ask(client: TestClient, question: str, **extra):
     return client.post("/api/chat", json={"question": question, **extra})
 
 
-def test_answer_with_citations(client: TestClient, search: OpenSearch, fake_llm: FakeLLM) -> None:
+def test_answer_with_citations(client: TestClient, search: FakeWriter, fake_llm: FakeLLM) -> None:
     owner = sign_in(client, "a@example.org")
     doc_id = index_chunks(search, owner, "policies.pdf", [REFUND, SHIPPING])
 
@@ -105,7 +99,7 @@ def test_no_documents_gives_no_answer_without_llm_call(
 
 
 def test_unrelated_question_gives_no_answer_without_llm_call(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM
 ) -> None:
     owner = sign_in(client, "a@example.org")
     index_chunks(search, owner, "policies.pdf", [REFUND, SHIPPING])
@@ -115,7 +109,7 @@ def test_unrelated_question_gives_no_answer_without_llm_call(
 
 
 def test_user_b_cannot_retrieve_user_a_chunks(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM
 ) -> None:
     owner_a = sign_in(client, "a@example.org")
     index_chunks(search, owner_a, "a-policies.pdf", [REFUND])
@@ -142,7 +136,7 @@ def upload(client: TestClient, filename: str, text: str) -> str:
 
 
 def test_question_scoped_to_one_document(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM
 ) -> None:
     owner = sign_in(client, "a@example.org")
     refunds = index_chunks(
@@ -161,7 +155,7 @@ def test_question_scoped_to_one_document(
     assert refunds not in json.dumps(scoped)
 
 
-def test_scoping_to_another_users_document_is_404(client: TestClient, search: OpenSearch) -> None:
+def test_scoping_to_another_users_document_is_404(client: TestClient, search: FakeWriter) -> None:
     owner_a = sign_in(client, "a@example.org")
     a_doc = index_chunks(search, owner_a, "a.txt", [REFUND], upload(client, "a.txt", REFUND))
 
@@ -170,28 +164,6 @@ def test_scoping_to_another_users_document_is_404(client: TestClient, search: Op
         response = ask(client, "What is the refund policy?", document_id=document_id)
         assert response.status_code == 404
         assert response.json()["detail"] == "Document not found"
-
-
-def test_hybrid_query_returns_only_the_callers_chunks(
-    client: TestClient, search: OpenSearch
-) -> None:
-    owner_a, owner_b = uuid.uuid4(), uuid.uuid4()
-    a_doc = index_chunks(search, owner_a, "a.pdf", [REFUND, SHIPPING])
-    b_doc = index_chunks(search, owner_b, "b.pdf", [REFUND, SHIPPING])  # identical text
-    dense, sparse = FakeDenseEncoder(int(os.environ["DENSE_DIM"])), FakeSparseEncoder()
-    question = "refund within 30 days"
-    body = build_hybrid_query(
-        dense.encode_query(question), sparse.encode_query(question), owner_a, size=10, candidates=30
-    )
-    hits = search.search(
-        index=INDEX, body=body, params={"search_pipeline": os.environ["OPENSEARCH_PIPELINE"]}
-    )["hits"]["hits"]
-    assert {h["_source"]["document_id"] for h in hits} == {a_doc}
-    assert b_doc not in {h["_source"]["document_id"] for h in hits}
-    pipeline = search.transport.perform_request(
-        "GET", f"/_search/pipeline/{os.environ['OPENSEARCH_PIPELINE']}"
-    )
-    assert os.environ["OPENSEARCH_PIPELINE"] in pipeline
 
 
 def parse_sse(text: str) -> list[tuple[str, dict]]:
@@ -203,7 +175,7 @@ def parse_sse(text: str) -> list[tuple[str, dict]]:
 
 
 def test_streaming_sends_tokens_then_done(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM
 ) -> None:
     owner = sign_in(client, "a@example.org")
     index_chunks(search, owner, "policies.pdf", [REFUND, SHIPPING])
@@ -231,7 +203,7 @@ def test_streaming_no_answer(client: TestClient, fake_llm: FakeLLM) -> None:
     assert fake_llm.calls == 0
 
 
-def test_debug_reports_dense_and_sparse_ranks(client: TestClient, search: OpenSearch) -> None:
+def test_debug_reports_dense_and_sparse_ranks(client: TestClient, search: FakeWriter) -> None:
     owner = sign_in(client, "a@example.org")
     index_chunks(search, owner, "policies.pdf", [REFUND, SHIPPING])
     body = ask(client, "refund days", debug=True).json()
@@ -243,7 +215,7 @@ def test_debug_reports_dense_and_sparse_ranks(client: TestClient, search: OpenSe
     assert top["text"] == REFUND
 
 
-def test_llm_failure_is_502(client: TestClient, search: OpenSearch, fake_llm: FakeLLM) -> None:
+def test_llm_failure_is_502(client: TestClient, search: FakeWriter, fake_llm: FakeLLM) -> None:
     from app.clients.llm import LLMError
 
     owner = sign_in(client, "a@example.org")
@@ -296,24 +268,24 @@ def test_file_endpoint_serves_owner_only(client: TestClient) -> None:
 
 
 def index_questions(
-    search: OpenSearch, owner: uuid.UUID, document_id: str, *questions: str, kind: str = "question"
+    search: FakeWriter, owner: uuid.UUID, document_id: str, *questions: str, kind: str = "question"
 ) -> None:
+    """Adds to the document's rows in the topics namespace."""
     dense = FakeDenseEncoder(int(os.environ["DENSE_DIM"]))
-    for i, question in enumerate(questions):
-        search.index(
-            index=f"{INDEX}_topics",
-            id=f"{document_id}:{kind}:{i}",
-            body={
-                "kind": kind,
-                "position": i,
-                "document_id": document_id,
-                "owner_id": str(owner),
-                "topic": "Refunds",
-                "text" if kind == "overview" else "question": question,
-                "dense_embedding": dense.encode_documents([question])[0],
-            },
-        )
-    search.indices.refresh(index=f"{INDEX}_topics")
+    doc = uuid.UUID(document_id)
+    rows = [hit.fields for hit in search.fetch(TOPICS, document_filter(doc))]
+    rows += [
+        {
+            "kind": kind,
+            "owner_id": str(owner),
+            "topic": "Refunds",
+            "text" if kind == "overview" else "question": question,
+            "dense_embedding": dense.encode_documents([question])[0],
+        }
+        for question in questions
+    ]
+    own = ("_id", "position", "document_id")
+    search.replace(TOPICS, doc, [{k: v for k, v in r.items() if k not in own} for r in rows])
 
 
 def set_document(document_id: str, **values: str) -> None:
@@ -333,7 +305,7 @@ def set_document(document_id: str, **values: str) -> None:
     ],
 )
 def test_blocked_question_never_reaches_the_llm(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM, question: str, guard: str
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM, question: str, guard: str
 ) -> None:
     owner = sign_in(client, "a@example.org")
     index_chunks(search, owner, "policies.pdf", [REFUND, SHIPPING])
@@ -348,7 +320,7 @@ def test_blocked_question_never_reaches_the_llm(
 
 
 def test_llm_sees_masked_pii_but_search_does_not(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM, caplog: pytest.LogCaptureFixture
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM, caplog: pytest.LogCaptureFixture
 ) -> None:
     owner = sign_in(client, "a@example.org")
     index_chunks(search, owner, "lease.pdf", ["Dana Lee signed the lease.", SHIPPING])
@@ -364,12 +336,11 @@ def test_llm_sees_masked_pii_but_search_does_not(
     assert body["masked_pii"] == ["PERSON"] and body["guardrail"] is None
     assert "Dana Lee signed" in body["citations"][0]["snippet"]
     assert prompts[0].endswith("Question: When was the lease signed by <PERSON>?")
-    # Only the app's loggers: pytest turns on opensearch-py's query trace, which is off in the app.
     logged = [r.getMessage() for r in caplog.records if r.name.startswith("app.")]
     assert "masked in question: PERSON" in logged and not any("Dana" in m for m in logged)
 
 
-def test_topical_guardrail(client: TestClient, search: OpenSearch, fake_llm: FakeLLM) -> None:
+def test_topical_guardrail(client: TestClient, search: FakeWriter, fake_llm: FakeLLM) -> None:
     owner = sign_in(client, "a@example.org")
     doc = index_chunks(search, owner, "r.txt", [REFUND], upload(client, "r.txt", REFUND))
     index_questions(search, owner, doc, "How many days do I have to request a refund?")
@@ -393,11 +364,11 @@ def test_topical_guardrail(client: TestClient, search: OpenSearch, fake_llm: Fak
 
     # Deleting the document deletes its questions.
     assert client.delete(f"/api/documents/{doc}").status_code == 204
-    assert search.count(index=f"{INDEX}_topics")["count"] == 0
+    assert search.fetch(TOPICS, document_filter(doc)) == []
 
 
 def test_request_about_the_whole_document_uses_its_overview(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM
 ) -> None:
     owner = sign_in(client, "a@example.org")
     doc = index_chunks(search, owner, "r.txt", [REFUND], upload(client, "r.txt", REFUND))
@@ -420,7 +391,7 @@ def test_request_about_the_whole_document_uses_its_overview(
 
 @pytest.mark.parametrize("reply", ["Within how many days can a refund be requested?", "error"])
 def test_unclear_question_is_rewritten_for_the_search_only(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM, reply: str
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM, reply: str
 ) -> None:
     from app.clients.llm import LLMError
     from app.rag.rewrite import INSTRUCTIONS
@@ -453,7 +424,7 @@ def test_unclear_question_is_rewritten_for_the_search_only(
 
 
 def test_unclear_question_found_unrelated_is_blocked(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM
 ) -> None:
     from app.rag.rewrite import INSTRUCTIONS
 
@@ -481,7 +452,7 @@ def test_unclear_question_found_unrelated_is_blocked(
 
 
 def test_follow_up_is_completed_from_the_conversation(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM
 ) -> None:
     from app.rag.rewrite import FOLLOW_UP_INSTRUCTIONS
 
@@ -544,7 +515,7 @@ def test_no_guardrails_no_answers(client: TestClient) -> None:
 
 
 def test_second_opinion_failure_is_502(
-    client: TestClient, search: OpenSearch, fake_llm: FakeLLM
+    client: TestClient, search: FakeWriter, fake_llm: FakeLLM
 ) -> None:
     from app.clients.llm import LLMError
 

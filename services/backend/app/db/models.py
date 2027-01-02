@@ -1,4 +1,4 @@
-"""SQLAlchemy models. Chunks are not stored here; they live in OpenSearch.
+"""SQLAlchemy models. Chunks are not stored here; they live in Pinecone.
 
 Enum-like columns are VARCHAR with CHECK constraints (not Postgres ENUM types),
 so adding a value later is a one-line migration.

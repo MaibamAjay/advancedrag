@@ -56,7 +56,7 @@ def configure_logging(level: str) -> None:
                 "uvicorn.access": {"handlers": [], "propagate": False, "level": "WARNING"},
                 "httpx": {"level": "WARNING"},
                 "httpcore": {"level": "WARNING"},
-                "opensearch": {"level": "WARNING"},
+                "pinecone": {"level": "WARNING"},
             },
         }
     )
