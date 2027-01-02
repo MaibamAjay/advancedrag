@@ -1,0 +1,4 @@
+# HTTPS for production: gets and renews the certificate for SITE_DOMAIN, redirects HTTP to HTTPS.
+{$SITE_DOMAIN} {
+    reverse_proxy proxy:80
+}
