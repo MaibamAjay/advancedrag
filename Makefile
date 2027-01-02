@@ -72,7 +72,7 @@ config-staging:
 	docker compose --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml config
 
 config-prod:
-	docker compose -f docker-compose.yml -f docker-compose.prod.yml config
+	docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml config
 
 # Deletes every volume: database, uploads and the model cache (not the Pinecone index).
 reset-db:
